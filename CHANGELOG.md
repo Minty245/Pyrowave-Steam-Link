@@ -1,12 +1,28 @@
 # Changelog
 
-## 1.2.0-beta.1 (pre-release)
+## 1.3.0-beta.1 (pre-release)
 
 - **AMD GPUs (experimental):** Pyrowave now also takes over Steam Link's AMF HEVC encoder on AMD cards (thanks to
   S.F. van Rooden, PR #1). AMD's own encoder still runs alongside, so AMD users pay for both encodes, and latency on
   AMD won't match the NVIDIA numbers. `%TEMP%\slp_amf_off` turns the AMD hook off.
 - On AMD, Steam Link lays out the views 2x2 instead of stacked, so the foveation extras (PC prefilter, region weights,
   per-view chroma edges, headset filters, edge ramp) are off there: AMD gets plain Pyrowave. NVIDIA is unchanged.
+- Was published as 1.2.0-beta.1; renumbered because 1.2.0 is the release without AMF.
+
+## 1.2.0 - 2026-12-04
+
+Headset support for Steam Link Full Colour 0.4.0's `mode=444f` (4:4:4 only where you look), and optional Steam Link
+pacing switches on the PC. Builds now come from a GitHub workflow, attached to each release.
+
+- Frame (layer v7.34, decoder 7.34): HEVC full colour layout 4 from Steam Link Full Colour 0.4.0 (`mode=444f`):
+  4:4:4 in the gaze insets only, Steam Link's own 4:2:0 in the wide views (their chroma interpolated within each
+  view's own rows), the packed picture 1.5x tall instead of 2x. The marker check only accepts it for four stacked
+  square views, 64-aligned. `unpack_test` covers it: matches on 16- and 10-bit and padded surfaces; gaze insets at
+  the same quality as full 4:4:4.
+- PC (backend, app): optional Steam Link pacing patches, off by default, in Advanced > Steam Link pacing:
+  "Faster stall recovery" (Steam Link's pacing comes back 4x faster after a hitch) and "No slow-submit reset" (no
+  encoder restart and keyframe when a frame takes over 10 ms to hand to NVENC). Live, in memory only; each site is
+  found by a code pattern and left alone if it doesn't match or something else already changed it.
 
 ## 1.1.0 - 2026-11-17
 

@@ -9,9 +9,15 @@ Everything cross-compiles from Linux (tested on Ubuntu 24.04):
   `checkout_granite.sh`).
 - RmlUi 6.1 + FreeType 2.13 built with the same MinGW toolchain, and an openvr checkout, for Pyrowave Link.
 
+`scripts/ci-deps.sh ~/deps` fetches and builds the last three (pinned versions) into `~/deps/pyrowave`, `~/deps/win`
+and `~/deps/openvr`.
+
 ```sh
 PYROWAVE_SRC=~/src/pyrowave RMLUI_PREFIX=~/deps/win OPENVR_DIR=~/src/openvr scripts/build-release.sh
 ```
+
+The GitHub workflow (`.github/workflows/build.yml`) does the same on every push (packages under the run's
+Artifacts), and on a published release builds the tag and attaches the packages to the release.
 
 produces `dist/SteamLinkPyrowave-PC-<version>.zip` and `dist/SteamLinkPyrowave-Frame-<version>.tar.gz`. The parts
 can also be built one by one; see the comments at the top of `pc/encoder/CMakeLists.txt`,

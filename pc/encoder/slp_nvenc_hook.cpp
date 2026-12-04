@@ -54,6 +54,7 @@
 #include "slp_status.h"
 #include "slp_settings.h"
 #include "slp_ramp.h"
+#include "vrlink_patch.h"
 
 extern "C" void slp_update_stats(const SlpFrameStats *s);
 
@@ -951,6 +952,21 @@ static NVENCSTATUS NVENCAPI hook_EncodePicture(void *encoder, void *params)
     if (!orig) return NV_ENC_ERR_INVALID_CALL;
 
     uint64_t n = g_encode_calls.fetch_add(1) + 1;
+
+    // v57: optional Steam Link pacing patches (vrlink_patch.h), live from settings.json. On this thread: Steam
+    // Link's encode thread runs the patched code.
+    {
+        static uint32_t pgen = ~0u;
+        static bool fr, nsr;
+        uint32_t gen = slp_settings_generation();
+        if (gen != pgen) {
+            pgen = gen;
+            fr = slp_setting("general.faster_recovery", 0) != 0;
+            nsr = slp_setting("general.no_slow_reset", 0) != 0;
+        }
+        vrl_patch::set(vrl_patch::kFasterRecovery, fr, slp_log);
+        vrl_patch::set(vrl_patch::kNoSlowReset, nsr, slp_log);
+    }
 
     auto pp_in = static_cast<const NV_ENC_PIC_PARAMS *>(params);
     bool real_picture = pp_in && pp_in->inputBuffer && pp_in->inputWidth && pp_in->inputHeight;

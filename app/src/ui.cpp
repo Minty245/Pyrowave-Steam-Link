@@ -54,6 +54,15 @@ const RowDef kRows[] = {
      "Corrects the brightness of each pixel for the reduced colour resolution (as Steam Link does for HEVC), so saturated "
      "edges and thin coloured lines don't turn dark or blotchy. Costs no bitrate. Not used with full colour.",
      "No dark fringes on colour edges (not with full colour)", true, 0, 1, 1, Fmt::Int},
+    // v2.8 (backend v57): two optional patches to Steam Link's own pacing (pc/encoder/vrlink_patch.h). Live.
+    {"general.faster_recovery", "Faster stall recovery",
+     "After a hitch, Steam Link lowers its frame pacing and brings it back slowly. This brings it back 4x faster. "
+     "Changes Steam Link's code in memory only; off puts it back.",
+     "Pacing recovers 4x faster after a hitch", true, 0, 1, 1, Fmt::Int},
+    {"general.no_slow_reset", "No slow-submit reset",
+     "Steam Link restarts its encoder (with a full keyframe) when handing it a frame takes over 10 ms. This stops that. "
+     "Mostly matters for HEVC; Pyrowave rarely trips it. Changes Steam Link's code in memory only; off puts it back.",
+     "No encoder restart on a slow frame", true, 0, 1, 1, Fmt::Int},
     {"weights.under_inset", "Under the inset", "Fewer bits for the part of the wide view the sharp inset covers. 1.0 = off.",
      nullptr, false, 0.1f, 1.0f, 0.05f, Fmt::Off1},
     {"weights.inset_shown", "Shown part of the inset",
@@ -145,6 +154,9 @@ const std::vector<CardDef> kCards = {
      {"frame.wide_blur", "frame.wide_blur_contrast", "frame.temporal", "frame.sharpen"}},
     {"colour", "", "", {"general.full_colour", "general.sharp_chroma", "general.luma_adjust"}},   // v2.6: no card header
     {"advanced", "SteamVR", "", {"app.dashboard"}},
+    {"advanced", "Steam Link pacing", "Optional changes to Steam Link's own behaviour, made in "
+     "memory while it runs (never to its files). Off by default. If another tool already changes Steam Link's pacing, set these in one place only.",
+     {"general.faster_recovery", "general.no_slow_reset"}},
     {"advanced", "Fine tuning", "Rarely needed. Reset to defaults puts everything back.",
      {"foveation.fov", "foveation.max_lod", "foveation.gaze_delay_ms", "foveation.hide_margin", "foveation.true_angles", "frame.temporal_clamp"}},
 };

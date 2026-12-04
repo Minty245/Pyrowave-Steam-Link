@@ -8,7 +8,9 @@
     "sharp_chroma": 1,
     "luma_adjust": 1,
     "safety_brake": 0,
-    "brake_recovery_ms": 100
+    "brake_recovery_ms": 100,
+    "faster_recovery": 0,
+    "no_slow_reset": 0
   },
   "foveation": {
     "enable": 1,
