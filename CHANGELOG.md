@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- PC (backend, app): optional Steam Link pacing patches, off by default, in Advanced > Steam Link pacing:
+  "Faster stall recovery" (Steam Link's pacing comes back 4x faster after a hitch) and "No slow-submit reset" (no
+  encoder restart and keyframe when a frame takes over 10 ms to hand to NVENC). Live, in memory only; each site is
+  found by a code pattern and left alone if it doesn't match or something else already changed it.
+
 ## 1.1.0 - 2026-11-17
 
 Headset support for HEVC full colour from [Steam Link Full Colour](https://github.com/Minty245/Steam-Link-Full-Colour)
