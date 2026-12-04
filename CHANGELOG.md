@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Frame (layer v7.34, decoder 7.34): HEVC full colour layout 4 from Steam Link Full Colour 0.4.0 (`mode=444f`):
+  4:4:4 in the gaze insets only, Steam Link's own 4:2:0 in the wide views (their chroma interpolated within each
+  view's own rows), the packed picture 1.5x tall instead of 2x. The marker check only accepts it for four stacked
+  square views, 64-aligned. `unpack_test` covers it: matches on 16- and 10-bit and padded surfaces; gaze insets at
+  the same quality as full 4:4:4.
 - PC (backend, app): optional Steam Link pacing patches, off by default, in Advanced > Steam Link pacing:
   "Faster stall recovery" (Steam Link's pacing comes back 4x faster after a hitch) and "No slow-submit reset" (no
   encoder restart and keyframe when a frame takes over 10 ms to hand to NVENC). Live, in memory only; each site is
