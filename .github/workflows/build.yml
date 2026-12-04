@@ -1,0 +1,61 @@
+# Builds the PC and Frame packages on every push and pull request (downloadable from the run's Artifacts).
+# Publishing a GitHub release builds that release's tag and attaches the packages to it, named after the tag
+# (v1.2.0 -> SteamLinkPyrowave-PC-1.2.0.zip, SteamLinkPyrowave-Frame-1.2.0.tar.gz).
+name: Build
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+  release:
+    types: [published]
+
+permissions:
+  contents: write   # to attach files to a release
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Toolchains
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends mingw-w64 gcc-aarch64-linux-gnu g++-aarch64-linux-gnu \
+            ninja-build cmake zip
+
+      - name: Cache dependencies
+        id: deps
+        uses: actions/cache@v4
+        with:
+          path: ~/deps
+          key: deps-ubuntu-24.04-${{ hashFiles('scripts/ci-deps.sh', 'cmake/x86_64-w64-mingw32.cmake') }}
+
+      - name: Dependencies (Pyrowave fork, openvr, FreeType, RmlUi)
+        if: steps.deps.outputs.cache-hit != 'true'
+        run: scripts/ci-deps.sh ~/deps
+
+      - name: Version
+        run: |
+          if [ "${{ github.event_name }}" = release ]; then
+            v="${{ github.event.release.tag_name }}"; v="${v#v}"
+            [ "$v" = "$(cat VERSION)" ] || echo "::warning::release tag $v differs from the VERSION file ($(cat VERSION))"
+          else
+            v="$(cat VERSION)-ci${GITHUB_RUN_NUMBER}-${GITHUB_SHA::7}"
+          fi
+          echo "VERSION=$v" >> "$GITHUB_ENV"
+
+      - name: Build
+        run: PYROWAVE_SRC=~/deps/pyrowave RMLUI_PREFIX=~/deps/win OPENVR_DIR=~/deps/openvr scripts/build-release.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SteamLinkPyrowave-${{ env.VERSION }}
+          path: dist/*
+
+      - name: Attach to the release
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "${{ github.event.release.tag_name }}" dist/* --clobber

@@ -1,12 +1,31 @@
+# Only what's needed to build from the repo is tracked. Everything else stays local.
+
 # build output
 /build/
 /dist/
 frame/decoder/out/
 frame/decoder/out-x86/
 frame/layer/out/
-# old snapshots, logs and experiments kept locally only
+
+# local test helpers and their results (the repo-root .cmd / .ps1 scripts, logs pulled from the Frame)
+/*.cmd
+/*.ps1
+/frame-logs/
 /_archive/
 *.log
 selftest-*.txt
 stall-*.tar.gz
 power-*.txt
+probe*.txt
+frame-inspect-*.txt
+*.raw
+*.tgz
+
+# editors and OS
+.vs/
+.vscode/
+*.user
+*.suo
+Thumbs.db
+desktop.ini
+.DS_Store
