@@ -1,6 +1,9 @@
 # Changelog
 
-## Unreleased
+## 1.2.0 - 2026-12-04
+
+Headset support for Steam Link Full Colour 0.4.0's `mode=444f` (4:4:4 only where you look), and optional Steam Link
+pacing switches on the PC. Builds now come from a GitHub workflow, attached to each release.
 
 - Frame (layer v7.34, decoder 7.34): HEVC full colour layout 4 from Steam Link Full Colour 0.4.0 (`mode=444f`):
   4:4:4 in the gaze insets only, Steam Link's own 4:2:0 in the wide views (their chroma interpolated within each
