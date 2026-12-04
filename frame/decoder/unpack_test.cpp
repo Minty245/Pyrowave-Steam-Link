@@ -86,6 +86,10 @@ static float ps_y(int x, int yp, int mode, int Hp, int E)
 		if (x < hw) { C(x, 2 * r + 1, o); return o[0]; }
 		C(x - hw, 2 * r + 1, o); return o[1];
 	}
+	if (mode == 4) {   // 4:4:4 in the gaze insets (Full Colour 0.4+): inset k's Cb at strip rows kW..
+		if (r >= 2 * W) return 0;
+		rgb(x, (r / W) * 2 * W + r % W, c); cbcr(c, o); return o[0];
+	}
 	if (mode >= 2) { if (r >= H) return 0; rgb(x, r, c); cbcr(c, o); return o[0]; }
 	return 0;
 }
@@ -104,6 +108,22 @@ static void ps_uv(int i, int j, int mode, int E, float out[2])
 		bool top = j < hh;
 		int jj = top ? j : j - hh;
 		int x = (i & ~31) * 2 + (i & 31), y = (jj & ~31) * 2 + (jj & 31) + (top ? 0 : 32);
+		float c[3], o[2];
+		rgb(x, y, c); cbcr(c, o); out[0] = o[1];
+		rgb(x + 32, y, c); cbcr(c, o); out[1] = o[1];
+		return;
+	}
+	if (mode == 4) {   // copy of slfc.cpp's ps_uv mode 4; wide views take Steam Link's 4:2:0 (mode 0 below)
+		int hw = W / 2, x = (i & ~31) * 2 + (i & 31), y;
+		if (j < 2 * W) {
+			int t = j / hw, jj = j - t * hw;
+			if (t & 1) { ps_uv(i, j, 0, E, out); return; }
+			y = t * W + (jj & ~31) * 2 + (jj & 31);
+		} else {
+			int q = j - 2 * W, k = q / hw, jj = q - k * hw;
+			if (k > 1) return;
+			y = 2 * k * W + (jj & ~31) * 2 + (jj & 31) + 32;
+		}
 		float c[3], o[2];
 		rgb(x, y, c); cbcr(c, o); out[0] = o[1];
 		rgb(x + 32, y, c); cbcr(c, o); out[1] = o[1];
@@ -152,8 +172,9 @@ int main(int argc, char **argv)
 	if (!u.init(&err)) { printf("init: %s\n", err.c_str()); return 1; }
 	printf("GPU %s, %dx%d, surface format %u\n", u.device_name().c_str(), W, H, fmt);
 	int fails = 0;
-	for (int mode : {0, 1, 2, 3}) {
-		int Hp = mode >= 2 ? 2 * H : mode == 1 ? (((H + H / 3) + 15) & ~15) : (((H + H / 3) + 15) & ~15);
+	for (int mode : {0, 1, 2, 3, 4}) {
+		if (mode == 4 && (H != 4 * W || (W & 63))) { printf("4:4:4 in the insets: needs H = 4W, W multiple of 64 - skipped\n"); continue; }
+		int Hp = mode == 4 ? H + H / 2 : mode >= 2 ? 2 * H : (((H + H / 3) + 15) & ~15);
 		int E = Hp - H;
 		const int Ws = W + padw, Hs = Hp + padh;
 		std::vector<uint16_t> yp(size_t(Ws) * Hs, uint16_t(1023 << 6)), uv(size_t(Ws / 2) * (Hs / 2) * 2, uint16_t(77 << 6));
@@ -161,7 +182,7 @@ int main(int argc, char **argv)
 		for (int y = 0; y < Hp; y++)
 			for (int x = 0; x < W; x++) {
 				float v;
-				if (mode == 0) { float c[3]; rgb(x, y, c); v = y < H ? c[0] * K[0] + c[1] * K[1] + c[2] * K[2] : 0; }
+				if (mode == 0 || (mode == 4 && y < H)) { float c[3]; rgb(x, y, c); v = y < H ? c[0] * K[0] + c[1] * K[1] + c[2] * K[2] : 0; }
 				else v = ps_y(x, y, mode, Hp, E);
 				yp[size_t(y) * Ws + x] = q10(v);
 			}
@@ -189,7 +210,7 @@ int main(int argc, char **argv)
 			if (r < E) { o[0] = Yq(i, H + r); o[1] = Yq(W / 2 + i, H + r); return; }
 			o[0] = Cq(i, H / 2 + (r - E), 0); o[1] = Cq(i, H / 2 + (r - E), 1);
 		};
-		double maxd = 0, mse_rgb = 0, mse_c = 0;
+		double maxd = 0, mse_rgb = 0, mse_c = 0, mse_in = 0;
 		int bad_below = 0;
 		int bad_pad = 0;
 		for (int y = 0; y < Hs; y++)
@@ -199,7 +220,26 @@ int main(int argc, char **argv)
 				if (y >= H) { bad_below += (yy != 0.0f || fabsf(cb - 512 / 1023.0f) > 1e-3f); continue; }
 				if (x >= W) { bad_pad += v != px[size_t(y) * Ws + W - 1]; continue; }   // repeats the last column
 				float ey = Yq(x, y), ecb, ecr;
-				if (mode == 3) {
+				const int tile = y / W;
+				if (mode == 4 && !(tile & 1)) {   // gaze inset: tiled 4:4:4
+					int k = tile / 2, ly = y - tile * W, j = (ly & ~63) / 2 + (ly & 31);
+					int row = (ly & 32) ? 2 * W + k * (W / 2) + j : tile * (W / 2) + j;
+					ecb = Yq(x, H + k * W + ly);
+					ecr = Cq((x & ~63) / 2 + (x & 31), row, (x & 32) ? 1 : 0);
+				}
+				else if (mode == 4) {   // wide view: bilinear 4:2:0 within its own chroma rows
+					float tx = (x - 0.5f) * 0.5f, ty = (y - 0.5f) * 0.5f, fx = tx - floorf(tx), fy = ty - floorf(ty);
+					int lo = tile * (W / 2), hi = (tile + 1) * (W / 2) - 1;
+					int ax = std::max(0, std::min(W / 2 - 1, int(floorf(tx)))), bx = std::max(0, std::min(W / 2 - 1, int(floorf(tx)) + 1));
+					int ay = std::max(lo, std::min(hi, int(floorf(ty)))), by = std::max(lo, std::min(hi, int(floorf(ty)) + 1));
+					auto bil = [&](int c) {
+						float t0 = Cq(ax, ay, c) + (Cq(bx, ay, c) - Cq(ax, ay, c)) * fx;
+						float t1 = Cq(ax, by, c) + (Cq(bx, by, c) - Cq(ax, by, c)) * fx;
+						return t0 + (t1 - t0) * fy;
+					};
+					ecb = bil(0); ecr = bil(1);
+				}
+				else if (mode == 3) {
 					ecb = Yq(x, H + y);
 					ecr = Cq((x & ~63) / 2 + (x & 31), (y & ~63) / 2 + (y & 31) + ((y & 32) ? H / 2 : 0), (x & 32) ? 1 : 0);
 				}
@@ -224,7 +264,9 @@ int main(int argc, char **argv)
 				float r = yy + 1.5748f * (cr - 0.5f), b = yy + 1.8556f * (cb - 0.5f), g = (yy - 0.2126f * r - 0.0722f * b) / 0.7152f;
 				float s[3];
 				rgb(x, y, s);
-				mse_rgb += (sat(r) - s[0]) * (sat(r) - s[0]) + (sat(g) - s[1]) * (sat(g) - s[1]) + (sat(b) - s[2]) * (sat(b) - s[2]);
+				const double e3 = (sat(r) - s[0]) * (sat(r) - s[0]) + (sat(g) - s[1]) * (sat(g) - s[1]) + (sat(b) - s[2]) * (sat(b) - s[2]);
+				mse_rgb += e3;
+				if (!(tile & 1)) mse_in += e3;   // gaze insets (tiles 0 / 2)
 				float so[2];
 				cbcr(s, so);
 				mse_c += (cb - so[0]) * (cb - so[0]) + (cr - so[1]) * (cr - so[1]);
@@ -233,10 +275,11 @@ int main(int argc, char **argv)
 		bool ok = maxd <= 1.5 / 1023.0 && bad_below == 0 && bad_pad == 0;
 		fails += !ok;
 		printf("%s (%dx%d in %dx%d, surface %dx%d): GPU vs CPU unpack max diff %.2f LSB, area below %s, padding %s -> %s | "
-		       "RGB PSNR %.2f dB, chroma PSNR %.2f dB  [%.2f ms]\n",
-		       mode == 3 ? "4:4:4 tiled" : mode == 2 ? "4:4:4 split" : mode == 1 ? "4:2:2" : "4:2:0", W, H, W, Hp, Ws, Hs, maxd * 1023.0,
-		       bad_below ? "NOT black" : "black", bad_pad ? "WRONG" : "edge",
-		       ok ? "MATCH" : "MISMATCH", psnr(mse_rgb / (3 * n)), psnr(mse_c / (2 * n)), ms);
+		       "RGB PSNR %.2f dB (gaze insets %.2f), chroma PSNR %.2f dB  [%.2f ms]\n",
+		       mode == 4 ? "4:4:4 in the insets" : mode == 3 ? "4:4:4 tiled" : mode == 2 ? "4:4:4 split" : mode == 1 ? "4:2:2" : "4:2:0",
+		       W, H, W, Hp, Ws, Hs, maxd * 1023.0, bad_below ? "NOT black" : "black", bad_pad ? "WRONG" : "edge",
+		       ok ? "MATCH" : "MISMATCH", psnr(mse_rgb / (3 * n)), H == 4 * W ? psnr(mse_in / (3 * n / 2)) : 0.0,
+		       psnr(mse_c / (2 * n)), ms);
 		u.release(t);
 	}
 	return fails ? 2 : 0;
