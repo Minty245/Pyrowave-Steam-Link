@@ -9,6 +9,7 @@
 
 #include "volk.h"
 #include "unpack_spv.h"
+#include "slp_qprio.h"
 
 #include <algorithm>
 #include <chrono>
@@ -73,6 +74,8 @@ struct Unpacker::Impl
 	VkPhysicalDeviceMemoryProperties memprops = {};
 	VkPhysicalDeviceProperties props = {};
 	bool has_modifiers = false, has_foreign = false;
+	VkDeviceQueueGlobalPriorityCreateInfo gprio = {};   // v7.35 (slp_qprio.h)
+	std::string prio_note;
 	bool rgba_compressed = true;   // v7.33: UBWC shared images where the driver allows (Unpacker::set_rgba_compressed)
 	VkCommandPool pool = VK_NULL_HANDLE;
 	VkCommandBuffer cmd = VK_NULL_HANDLE;
@@ -447,7 +450,9 @@ bool Unpacker::init(std::string *err)
 	dci.pQueueCreateInfos = &qci;
 	dci.enabledExtensionCount = uint32_t(dev_exts.size());
 	dci.ppEnabledExtensionNames = dev_exts.data();
-	if ((r = vkCreateDevice(m.gpu, &dci, nullptr, &m.device))) return ufail(err, "vkCreateDevice", r);
+	// v7.35: a HIGH global-priority queue where allowed (slp_qprio.h)
+	if ((r = slp_create_device_prio(m.gpu, m.props.apiVersion, has, dci, qci, dev_exts, m.gprio, &m.device, &m.prio_note)))
+		return ufail(err, "vkCreateDevice", r);
 	volkLoadDevice(m.device);
 	vkGetDeviceQueue(m.device, m.family, 0, &m.queue);
 	VkCommandPoolCreateInfo cpi = {VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
@@ -469,7 +474,7 @@ bool Unpacker::init(std::string *err)
 
 void Unpacker::set_rgba_compressed(bool on) { impl->rgba_compressed = on; }
 
-std::string Unpacker::device_name() const { return impl->props.deviceName; }
+std::string Unpacker::device_name() const { return std::string(impl->props.deviceName) + ", " + impl->prio_note; }
 
 int Unpacker::import_surface(const SurfaceDesc &d, std::string *err)
 {

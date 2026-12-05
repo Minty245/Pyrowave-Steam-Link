@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Frame (layer v7.35, decoder 7.35): Pyrowave's headset decoder and the HEVC full colour rebuild ask for a
+  high-priority GPU queue. With the A750's preemption (Linux 6.13+) their short jobs no longer wait behind
+  vrcompositor and the game: the full colour rebuild measured 0.7-0.9 ms of waiting per frame before its 0.4 ms of
+  work. Falls back to the normal priority if the driver refuses; `~/.local/lib/slp/QUEUE_MEDIUM` (an empty file)
+  turns it off. The log's "ready on ..." lines show which priority was used.
+
 ## 1.2.0 - 2026-12-04
 
 Headset support for Steam Link Full Colour 0.4.0's `mode=444f` (4:4:4 only where you look), and optional Steam Link

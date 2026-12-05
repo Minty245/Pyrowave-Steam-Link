@@ -4,6 +4,7 @@
 
 #include "volk.h"
 #include "pyrowave.h"
+#include "slp_qprio.h"
 #include "chroma_pack_spv.h"
 #include "sample_readback_spv.h"
 #include "to8bit_spv.h"
@@ -156,6 +157,8 @@ struct Decoder::Impl
 	std::vector<const char *> dev_exts;
 	std::vector<std::string> dev_ext_store;
 	VkDeviceCreateInfo dci = {};
+	VkDeviceQueueGlobalPriorityCreateInfo gprio = {};   // v7.35 (slp_qprio.h)
+	std::string prio_note;
 	pyrowave_device_create_queue_info pq = {};
 
 	pyrowave_device pdev = nullptr;
@@ -848,7 +851,7 @@ std::string Decoder::alias_status() const
 
 std::string Decoder::device_name() const
 {
-	return impl->props.deviceName;
+	return std::string(impl->props.deviceName) + ", " + impl->prio_note;
 }
 
 void *Decoder::pyrowave_device_handle() const
@@ -963,7 +966,8 @@ bool Decoder::init(int width, int height, int bits, std::string *err, int mode)
 	m.dci.pQueueCreateInfos = &m.qci;
 	m.dci.enabledExtensionCount = uint32_t(m.dev_exts.size());
 	m.dci.ppEnabledExtensionNames = m.dev_exts.data();
-	if ((r = vkCreateDevice(m.gpu, &m.dci, nullptr, &m.device)))
+	// v7.35: a HIGH global-priority queue where allowed (slp_qprio.h); Pyrowave runs on this same queue
+	if ((r = slp_create_device_prio(m.gpu, m.props.apiVersion, has, m.dci, m.qci, m.dev_exts, m.gprio, &m.device, &m.prio_note)))
 		return fail(err, "vkCreateDevice", r);
 	volkLoadDevice(m.device);
 	vkGetDeviceQueue(m.device, m.family, 0, &m.queue);
