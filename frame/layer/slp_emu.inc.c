@@ -896,6 +896,7 @@ static void pk_ioctl(int fd, unsigned long req, void *arg, int pre, int ret)
     if ((b->flags & V4L2_BUF_FLAG_ERROR) || !b->m.planes[0].bytesused) return;
     uint64_t ino = g_pk.cap_ino[b->index];
     if (!ino) return;
+    const double ct_t0 = mono_ms();   // v7.36 probe: the decoded frame reached us
     pthread_mutex_lock(&g_pk_mu);
     int target = -1, out = 0;
     uint32_t sw = 0, sh = 0;
@@ -923,6 +924,7 @@ static void pk_ioctl(int fd, unsigned long req, void *arg, int pre, int ret)
     }
     char err[256] = {0};
     double ms = 0;
+    const double ct_t1 = mono_ms();
     if (p_pk_unpack(g_pk.u, target, &lay, &ms, err, sizeof(err)) != 0) {
         if (g_pk.errors++ < 10) slog("HEVC FULL COLOUR: unpack failed: %s", err);
     } else {
@@ -931,6 +933,13 @@ static void pk_ioctl(int fd, unsigned long req, void *arg, int pre, int ret)
         if (ms > g_pk.ms_max) g_pk.ms_max = ms;
     }
     double now = mono_ms();
+    // v7.36 probe: when vrlink gets this surface back (ready for vrcompositor), against the compositor's "CT sub" lines
+    if (g_ct) {
+        static _Atomic int ct_n;
+        if (atomic_fetch_add(&ct_n, 1) < 3000)
+            slog("CT ready ino=%llu T_dq=%.3f T_unpack=%.3f T_done=%.3f (unpack %.3f ms)", (unsigned long long)ino, ct_t0, ct_t1,
+                 now, now - ct_t1);
+    }
     if (now - g_pk.last_log >= 10000.0) {
         if (g_pk.last_log > 0 && g_pk.unpacked)
             slog("HEVC FULL COLOUR: %llu frames, %llu rebuilt (%s), unpack avg %.2f ms max %.2f ms, %llu errors",
