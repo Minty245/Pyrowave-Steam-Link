@@ -70,11 +70,20 @@ __asm__(".symver dlsym,dlsym@GLIBC_2.17");
 static int g_active = -1;   // -1 unknown, 0 inactive, 1 vrlink, 2 vrcompositor (logging and/or v7.19 full colour)
 static int g_cfc;           // v7.19: vrcompositor with full colour armed (shared-image swap of the stream views)
 static int g_cp_log;        // v7.18 compositor logging (/tmp/slp_arm_compositor)
+static int g_ct;            // v7.36 probe: rebuild-in-compositor timing, both processes (/tmp/slp_arm_ctiming or
+                            // ~/.local/lib/slp/CTIMING, which survives a reboot)
 static char g_exe_leaf[64];
 
 static int file_exists(const char *p)
 {
     return access(p, F_OK) == 0;   // access() keeps us on old glibc symbol versions
+}
+static int ct_home_flag(void)   // v7.36 probe: persistent arm file
+{
+    const char *home = getenv("HOME");
+    char p[512];
+    snprintf(p, sizeof(p), "%s/.local/lib/slp/CTIMING", home ? home : "/home/steamos");
+    return file_exists(p);
 }
 
 static int compute_active(void)
@@ -94,6 +103,7 @@ static int compute_active(void)
         char autof[512];
         snprintf(autof, sizeof(autof), "%s/.local/lib/slp/AUTO", home ? home : "/home/steamos");
         if (file_exists("/tmp/slp_arm") || file_exists(autof)) mode = 1;   // AUTO: persistent auto-detect mode
+        g_ct = file_exists("/tmp/slp_arm_ctiming") || ct_home_flag();
     }
     else if (strcmp(leaf, "vrcompositor") == 0) {
         const char *home = getenv("HOME");
@@ -101,6 +111,7 @@ static int compute_active(void)
         snprintf(fcf, sizeof(fcf), "%s/.local/lib/slp/FULLCOLOUR", home ? home : "/home/steamos");
         g_cp_log = file_exists("/tmp/slp_arm_compositor");
         g_cfc = file_exists("/tmp/slp_fullcolour") || file_exists(fcf);
+        g_ct = g_cfc && (file_exists("/tmp/slp_arm_ctiming") || ct_home_flag());
         if (g_cp_log || g_cfc) mode = 2;
     }
     if (!mode) return 0;
@@ -892,8 +903,9 @@ static void install_hooks(void)
     open_log();
     char exe[256] = {0};
     if (readlink("/proc/self/exe", exe, sizeof(exe) - 1) < 0) exe[0] = 0;
-    slog("slp layer v7.34 loaded into pid %d (%s), mode %d; decoder stand-in %s", (int)getpid(), exe, g_active,
+    slog("slp layer v7.36 loaded into pid %d (%s), mode %d; decoder stand-in %s", (int)getpid(), exe, g_active,
          emu_armed() ? "ARMED (auto-detect: Pyrowave streams decoded by Pyrowave, HEVC streams by the hardware)" : "not armed (observe-only)");
+    if (g_ct) slog("v7.36 probe armed (/tmp/slp_arm_ctiming or ~/.local/lib/slp/CTIMING): logging \"CT\" timing lines, read-only");
     if (g_active != 1) {
         slog("compositor mode: %s%s, no GOT patching", g_cfc ? "FULL COLOUR (shared-image swap of the stream views)" : "",
              g_cp_log ? (g_cfc ? " + Vulkan logging" : "Vulkan logging only") : "");
@@ -1222,6 +1234,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL slp_CreateImage(VkDevice d, const VkImageC
 }
 
 static void cfc_note_import(VkDevice d, VkImage surf, uint64_t ino);   // v7.19, below
+static void ct_note_view(VkImage surf, VkImageView v);                   // v7.36 probe, below
 static VKAPI_ATTR VkResult VKAPI_CALL slp_AllocateMemory(VkDevice d, const VkMemoryAllocateInfo *ai,
                                                           const VkAllocationCallbacks *a, VkDeviceMemory *out)
 {
@@ -1736,6 +1749,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL slp_CreateImageView(VkDevice d, const VkIm
     PFN_vkCreateImageView next = NEXT_DEV(d, PFN_vkCreateImageView, "vkCreateImageView");
     VkResult r;
     if (g_active == 2 && g_cfc && ci && image_tracked(ci->image) && cfc_view(d, ci, a, out, &r)) {
+        if (r == VK_SUCCESS && out) ct_note_view(ci->image, *out);   // v7.36 probe
         if (vk_log_ok())
             slog("vkCreateImageView image=%p (stream surface) -> full-colour view %p", (void *)ci->image, out ? (void *)*out : NULL);
         return r;
@@ -1912,11 +1926,179 @@ static void cp_log_writes(const char *fn, uint32_t n, const VkWriteDescriptorSet
     }
 }
 
+// ---- v7.36 probe (read-only): could the HEVC full colour rebuild run inside vrcompositor's own submission? ----
+// Logs, with absolute CLOCK_MONOTONIC ms (comparable with vrlink's "CT ready" lines): which descriptor update picks a
+// stream surface (by dma-buf inode), which command buffer binds it and whether inside a render pass, and the queue
+// submission that carries it. Every call passes through unchanged. Armed by /tmp/slp_arm_ctiming (+ full colour).
+#define CT_N 64
+typedef struct { uint64_t h; uint64_t ino; double t; } ct_set;           // descriptor set -> surface
+typedef struct { uint64_t cb; uint64_t ino; double t_upd, t_bind; int in_rp, bind_in_rp, binds, rec; } ct_cb;
+typedef struct { uint64_t q; uint32_t fam, idx; } ct_q;
+static ct_set g_ct_view[CT_N], g_ct_set[CT_N];
+static ct_cb g_ct_cb[CT_N];
+static ct_q g_ct_q[16];
+static pthread_mutex_t g_ct_mu = PTHREAD_MUTEX_INITIALIZER;
+static _Atomic int g_ct_lines;
+static struct { double last; unsigned subs, stream_subs, begins; double lag_sum; unsigned lag_n; } g_ct_sum;
+static PFN_vkCmdBindDescriptorSets g_next_bind;
+static PFN_vkCmdBeginRenderPass g_next_brp;
+static PFN_vkCmdBeginRenderPass2 g_next_brp2;
+static PFN_vkCmdEndRenderPass g_next_erp;
+static PFN_vkCmdEndRenderPass2 g_next_erp2;
+static PFN_vkCmdBeginRendering g_next_br;
+static PFN_vkCmdEndRendering g_next_er;
+static PFN_vkBeginCommandBuffer g_next_bcb;
+static PFN_vkQueueSubmit g_next_qs;
+static PFN_vkQueueSubmit2 g_next_qs2;
+static int ct_log_ok(void) { return atomic_fetch_add(&g_ct_lines, 1) < 3000; }
+static ct_set *ct_find(ct_set *t, uint64_t h, int add)
+{
+    ct_set *f = NULL;
+    for (int i = 0; i < CT_N; ++i) { if (t[i].h == h) return &t[i]; if (!f && !t[i].h) f = &t[i]; }
+    if (!add) return NULL;
+    if (!f) { static int rr; f = &t[rr++ % CT_N]; }
+    f->h = h; return f;
+}
+static ct_cb *ct_cbf(uint64_t cb, int add)
+{
+    ct_cb *f = NULL;
+    for (int i = 0; i < CT_N; ++i) { if (g_ct_cb[i].cb == cb) return &g_ct_cb[i]; if (!f && !g_ct_cb[i].cb) f = &g_ct_cb[i]; }
+    if (!add) return NULL;
+    if (!f) { static int rr; f = &g_ct_cb[rr++ % CT_N]; }
+    memset(f, 0, sizeof(*f)); f->cb = cb; return f;
+}
+static void ct_note_view(VkImage surf, VkImageView v)   // called after a stream surface view is created
+{
+    if (!g_ct || !v) return;
+    pthread_mutex_lock(&g_cfc_mu);
+    cfc_entry *e = cfc_find_locked(surf);
+    uint64_t ino = e ? e->ino : 0;
+    pthread_mutex_unlock(&g_cfc_mu);
+    if (!ino) return;
+    pthread_mutex_lock(&g_ct_mu);
+    ct_set *s = ct_find(g_ct_view, (uint64_t)v, 1); s->ino = ino;
+    pthread_mutex_unlock(&g_ct_mu);
+    if (ct_log_ok()) slog("CT view %p -> surface ino %llu", (void *)v, (unsigned long long)ino);
+}
+static void ct_updates(uint32_t n, const VkWriteDescriptorSet *w)
+{
+    double now = mono_ms();
+    for (uint32_t i = 0; i < n; ++i) {
+        if (!w[i].pImageInfo) continue;
+        for (uint32_t k = 0; k < w[i].descriptorCount; ++k) {
+            pthread_mutex_lock(&g_ct_mu);
+            ct_set *v = ct_find(g_ct_view, (uint64_t)w[i].pImageInfo[k].imageView, 0);
+            uint64_t ino = v ? v->ino : 0;
+            if (ino) { ct_set *s = ct_find(g_ct_set, (uint64_t)w[i].dstSet, 1); s->ino = ino; s->t = now; }
+            pthread_mutex_unlock(&g_ct_mu);
+            if (ino && ct_log_ok())
+                slog("CT upd T=%.3f set=%p binding=%u ino=%llu", now, (void *)w[i].dstSet, w[i].dstBinding, (unsigned long long)ino);
+        }
+    }
+}
+static VKAPI_ATTR VkResult VKAPI_CALL slp_BeginCommandBuffer(VkCommandBuffer cb, const VkCommandBufferBeginInfo *bi)
+{
+    pthread_mutex_lock(&g_ct_mu);
+    ct_cb *c = ct_cbf((uint64_t)cb, 0);
+    if (c) { int rec = c->rec + 1; memset(c, 0, sizeof(*c)); c->cb = (uint64_t)cb; c->rec = rec; }
+    g_ct_sum.begins++;
+    pthread_mutex_unlock(&g_ct_mu);
+    return g_next_bcb ? g_next_bcb(cb, bi) : VK_ERROR_INITIALIZATION_FAILED;
+}
+static void ct_rp(VkCommandBuffer cb, int in)
+{
+    pthread_mutex_lock(&g_ct_mu);
+    ct_cb *c = ct_cbf((uint64_t)cb, in);   // only track a command buffer once it starts a render pass
+    if (c) c->in_rp = in;
+    pthread_mutex_unlock(&g_ct_mu);
+}
+static VKAPI_ATTR void VKAPI_CALL slp_CmdBeginRenderPass(VkCommandBuffer cb, const VkRenderPassBeginInfo *b, VkSubpassContents c)
+{ ct_rp(cb, 1); if (g_next_brp) g_next_brp(cb, b, c); }
+static VKAPI_ATTR void VKAPI_CALL slp_CmdBeginRenderPass2(VkCommandBuffer cb, const VkRenderPassBeginInfo *b, const VkSubpassBeginInfo *s)
+{ ct_rp(cb, 1); if (g_next_brp2) g_next_brp2(cb, b, s); }
+static VKAPI_ATTR void VKAPI_CALL slp_CmdEndRenderPass(VkCommandBuffer cb) { ct_rp(cb, 0); if (g_next_erp) g_next_erp(cb); }
+static VKAPI_ATTR void VKAPI_CALL slp_CmdEndRenderPass2(VkCommandBuffer cb, const VkSubpassEndInfo *e) { ct_rp(cb, 0); if (g_next_erp2) g_next_erp2(cb, e); }
+static VKAPI_ATTR void VKAPI_CALL slp_CmdBeginRendering(VkCommandBuffer cb, const VkRenderingInfo *r) { ct_rp(cb, 1); if (g_next_br) g_next_br(cb, r); }
+static VKAPI_ATTR void VKAPI_CALL slp_CmdEndRendering(VkCommandBuffer cb) { ct_rp(cb, 0); if (g_next_er) g_next_er(cb); }
+static VKAPI_ATTR void VKAPI_CALL slp_CmdBindDescriptorSets(VkCommandBuffer cb, VkPipelineBindPoint bp, VkPipelineLayout pl,
+                                                            uint32_t first, uint32_t n, const VkDescriptorSet *sets,
+                                                            uint32_t ndyn, const uint32_t *dyn)
+{
+    pthread_mutex_lock(&g_ct_mu);
+    for (uint32_t i = 0; i < n; ++i) {
+        ct_set *s = ct_find(g_ct_set, (uint64_t)sets[i], 0);
+        if (!s || !s->ino) continue;
+        ct_cb *c = ct_cbf((uint64_t)cb, 1);
+        if (!c->binds) { c->ino = s->ino; c->t_upd = s->t; c->t_bind = mono_ms(); c->bind_in_rp = c->in_rp; }
+        c->binds++;
+    }
+    pthread_mutex_unlock(&g_ct_mu);
+    if (g_next_bind) g_next_bind(cb, bp, pl, first, n, sets, ndyn, dyn);
+}
+static void ct_submit(VkQueue q, uint32_t ncb, const VkCommandBuffer *cbs, uint32_t nwait, uint32_t nsig, const char *fn)
+{
+    double now = mono_ms();
+    uint32_t fam = ~0u;
+    pthread_mutex_lock(&g_ct_mu);
+    for (int i = 0; i < 16; ++i) if (g_ct_q[i].q == (uint64_t)q) fam = g_ct_q[i].fam;
+    g_ct_sum.subs++;
+    for (uint32_t i = 0; i < ncb; ++i) {
+        ct_cb *c = ct_cbf((uint64_t)cbs[i], 0);
+        if (!c || !c->ino) continue;
+        g_ct_sum.stream_subs++;
+        g_ct_sum.lag_sum += now - c->t_upd; g_ct_sum.lag_n++;
+        ct_cb cc = *c;
+        pthread_mutex_unlock(&g_ct_mu);
+        if (ct_log_ok())
+            slog("CT sub T=%.3f %s q=%p fam=%u cb#%u/%u ino=%llu upd->sub %.3f ms, binds %d (first %s render pass), "
+                 "cb recorded %d times, waits %u, signals %u", now, fn, (void *)q, fam, i, ncb, (unsigned long long)cc.ino,
+                 now - cc.t_upd, cc.binds, cc.bind_in_rp ? "inside a" : "outside any", cc.rec, nwait, nsig);
+        pthread_mutex_lock(&g_ct_mu);
+    }
+    if (now - g_ct_sum.last >= 10000.0) {
+        if (g_ct_sum.last > 0)
+            slog("CT 10s: %u submits (%u carrying a stream surface), %u command buffers begun, upd->sub avg %.3f ms",
+                 g_ct_sum.subs, g_ct_sum.stream_subs, g_ct_sum.begins, g_ct_sum.lag_n ? g_ct_sum.lag_sum / g_ct_sum.lag_n : 0.0);
+        memset(&g_ct_sum, 0, sizeof(g_ct_sum));
+        g_ct_sum.last = now;
+    }
+    pthread_mutex_unlock(&g_ct_mu);
+}
+static VKAPI_ATTR VkResult VKAPI_CALL slp_QueueSubmit(VkQueue q, uint32_t n, const VkSubmitInfo *si, VkFence f)
+{
+    for (uint32_t i = 0; i < n; ++i)
+        ct_submit(q, si[i].commandBufferCount, si[i].pCommandBuffers, si[i].waitSemaphoreCount, si[i].signalSemaphoreCount, "vkQueueSubmit");
+    return g_next_qs ? g_next_qs(q, n, si, f) : VK_ERROR_INITIALIZATION_FAILED;
+}
+static VKAPI_ATTR VkResult VKAPI_CALL slp_QueueSubmit2(VkQueue q, uint32_t n, const VkSubmitInfo2 *si, VkFence f)
+{
+    for (uint32_t i = 0; i < n; ++i) {
+        VkCommandBuffer cbs[32];
+        uint32_t k = si[i].commandBufferInfoCount < 32 ? si[i].commandBufferInfoCount : 32;
+        for (uint32_t j = 0; j < k; ++j) cbs[j] = si[i].pCommandBufferInfos[j].commandBuffer;
+        ct_submit(q, k, cbs, si[i].waitSemaphoreInfoCount, si[i].signalSemaphoreInfoCount, "vkQueueSubmit2");
+    }
+    return g_next_qs2 ? g_next_qs2(q, n, si, f) : VK_ERROR_INITIALIZATION_FAILED;
+}
+static VKAPI_ATTR void VKAPI_CALL slp_GetDeviceQueue(VkDevice d, uint32_t fam, uint32_t idx, VkQueue *q)
+{
+    PFN_vkGetDeviceQueue next = NEXT_DEV(d, PFN_vkGetDeviceQueue, "vkGetDeviceQueue");
+    if (next) next(d, fam, idx, q);
+    if (!q || !*q) return;
+    pthread_mutex_lock(&g_ct_mu);
+    int done = 0;
+    for (int i = 0; i < 16 && !done; ++i)
+        if (g_ct_q[i].q == (uint64_t)*q || !g_ct_q[i].q) { g_ct_q[i].q = (uint64_t)*q; g_ct_q[i].fam = fam; g_ct_q[i].idx = idx; done = 1; }
+    pthread_mutex_unlock(&g_ct_mu);
+    if (ct_log_ok()) slog("CT queue %p = family %u index %u", (void *)*q, fam, idx);
+}
+
 static VKAPI_ATTR void VKAPI_CALL slp_UpdateDescriptorSets(VkDevice d, uint32_t nw, const VkWriteDescriptorSet *w,
                                                            uint32_t nc, const VkCopyDescriptorSet *c)
 {
     PFN_vkUpdateDescriptorSets next = NEXT_DEV(d, PFN_vkUpdateDescriptorSets, "vkUpdateDescriptorSets");
     if (g_active == 2 && w) cp_log_writes("vkUpdateDescriptorSets", nw, w);
+    if (g_active == 2 && g_ct && w) ct_updates(nw, w);   // v7.36 probe
     if (next) next(d, nw, w, nc, c);
 }
 
@@ -1970,6 +2152,20 @@ static PFN_vkVoidFunction slp_device_hook(const char *name)
         if (!strcmp(name, "vkCmdPipelineBarrier2")) return (PFN_vkVoidFunction)slp_CmdPipelineBarrier2;
         if (!strcmp(name, "vkCmdPipelineBarrier2KHR")) return (PFN_vkVoidFunction)slp_CmdPipelineBarrier2KHR;
     }
+    if (g_active == 2 && g_ct) {   // v7.36 probe: read-only timing of vrcompositor's frames
+        if (!strcmp(name, "vkUpdateDescriptorSets")) return (PFN_vkVoidFunction)slp_UpdateDescriptorSets;
+        if (!strcmp(name, "vkCmdBindDescriptorSets")) return (PFN_vkVoidFunction)slp_CmdBindDescriptorSets;
+        if (!strcmp(name, "vkCmdBeginRenderPass")) return (PFN_vkVoidFunction)slp_CmdBeginRenderPass;
+        if (!strcmp(name, "vkCmdBeginRenderPass2") || !strcmp(name, "vkCmdBeginRenderPass2KHR")) return (PFN_vkVoidFunction)slp_CmdBeginRenderPass2;
+        if (!strcmp(name, "vkCmdEndRenderPass")) return (PFN_vkVoidFunction)slp_CmdEndRenderPass;
+        if (!strcmp(name, "vkCmdEndRenderPass2") || !strcmp(name, "vkCmdEndRenderPass2KHR")) return (PFN_vkVoidFunction)slp_CmdEndRenderPass2;
+        if (!strcmp(name, "vkCmdBeginRendering") || !strcmp(name, "vkCmdBeginRenderingKHR")) return (PFN_vkVoidFunction)slp_CmdBeginRendering;
+        if (!strcmp(name, "vkCmdEndRendering") || !strcmp(name, "vkCmdEndRenderingKHR")) return (PFN_vkVoidFunction)slp_CmdEndRendering;
+        if (!strcmp(name, "vkBeginCommandBuffer")) return (PFN_vkVoidFunction)slp_BeginCommandBuffer;
+        if (!strcmp(name, "vkQueueSubmit")) return (PFN_vkVoidFunction)slp_QueueSubmit;
+        if (!strcmp(name, "vkQueueSubmit2") || !strcmp(name, "vkQueueSubmit2KHR")) return (PFN_vkVoidFunction)slp_QueueSubmit2;
+        if (!strcmp(name, "vkGetDeviceQueue")) return (PFN_vkVoidFunction)slp_GetDeviceQueue;
+    }
     if (g_active == 2 && g_cp_log) {   // v7.18: compositor-only, read-only logging for 4:4:4 phase 1
         if (!strcmp(name, "vkCreateShaderModule")) return (PFN_vkVoidFunction)slp_CreateShaderModule;
         if (!strcmp(name, "vkCreateDescriptorSetLayout")) return (PFN_vkVoidFunction)slp_CreateDescriptorSetLayout;
@@ -1996,6 +2192,17 @@ static void slp_note_down(const char *name, PFN_vkVoidFunction down)
     if (!strcmp(name, "vkCmdPipelineBarrier")) g_next_barrier = (PFN_vkCmdPipelineBarrier)down;
     else if (!strcmp(name, "vkCmdPipelineBarrier2")) g_next_barrier2 = (PFN_vkCmdPipelineBarrier2)down;
     else if (!strcmp(name, "vkCmdPipelineBarrier2KHR")) g_next_barrier2khr = (PFN_vkCmdPipelineBarrier2)down;
+    // v7.36 probe
+    else if (!strcmp(name, "vkCmdBindDescriptorSets")) g_next_bind = (PFN_vkCmdBindDescriptorSets)down;
+    else if (!strcmp(name, "vkCmdBeginRenderPass")) g_next_brp = (PFN_vkCmdBeginRenderPass)down;
+    else if (!strcmp(name, "vkCmdBeginRenderPass2") || !strcmp(name, "vkCmdBeginRenderPass2KHR")) g_next_brp2 = (PFN_vkCmdBeginRenderPass2)down;
+    else if (!strcmp(name, "vkCmdEndRenderPass")) g_next_erp = (PFN_vkCmdEndRenderPass)down;
+    else if (!strcmp(name, "vkCmdEndRenderPass2") || !strcmp(name, "vkCmdEndRenderPass2KHR")) g_next_erp2 = (PFN_vkCmdEndRenderPass2)down;
+    else if (!strcmp(name, "vkCmdBeginRendering") || !strcmp(name, "vkCmdBeginRenderingKHR")) g_next_br = (PFN_vkCmdBeginRendering)down;
+    else if (!strcmp(name, "vkCmdEndRendering") || !strcmp(name, "vkCmdEndRenderingKHR")) g_next_er = (PFN_vkCmdEndRendering)down;
+    else if (!strcmp(name, "vkBeginCommandBuffer")) g_next_bcb = (PFN_vkBeginCommandBuffer)down;
+    else if (!strcmp(name, "vkQueueSubmit")) g_next_qs = (PFN_vkQueueSubmit)down;
+    else if (!strcmp(name, "vkQueueSubmit2") || !strcmp(name, "vkQueueSubmit2KHR")) g_next_qs2 = (PFN_vkQueueSubmit2)down;
 }
 
 static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL slp_GetInstanceProcAddr(VkInstance i, const char *name)
