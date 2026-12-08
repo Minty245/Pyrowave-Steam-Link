@@ -199,7 +199,14 @@ int main(int argc, char **argv)
 		l.mode = mode; l.width = W; l.height = H; l.packed_height = Hp; l.strip = E;
 		double ms = 0;
 		std::vector<uint32_t> px;
-		if (!u.unpack(t, l, &ms, &err) || !u.readback_rgba(t, px, &err)) { printf("unpack: %s\n", err.c_str()); return 1; }
+		// v7.37: SLP_TEST_ASYNC=1 runs the asynchronous path (on hosts without shared images it falls back to waiting)
+		bool uok;
+		if (getenv("SLP_TEST_ASYNC")) {
+			int ar = u.unpack_async(t, l, &ms, &err);
+			if (ar >= 0 && !err.empty()) printf("async: %s\n", err.c_str());
+			uok = ar >= 0;
+		} else uok = u.unpack(t, l, &ms, &err);
+		if (!uok || !u.readback_rgba(t, px, &err)) { printf("unpack: %s\n", err.c_str()); return 1; }
 		// CPU reference of the unpack from the quantised planes
 		auto Yq = [&](int x, int y) { return (yp[size_t(y) * Ws + x] >> 6) / 1023.0f; };
 		auto Cq = [&](int i, int j, int c) { return (uv[(size_t(j) * (Ws / 2) + i) * 2 + c] >> 6) / 1023.0f; };

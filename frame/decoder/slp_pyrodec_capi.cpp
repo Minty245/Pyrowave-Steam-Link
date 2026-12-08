@@ -234,7 +234,7 @@ SLPD_API int slpd_frame_chroma(const void *frame, size_t size)
 // v7.22: version of this library (the layer logs it)
 SLPD_API const char *slpd_version(void)
 {
-	return "7.34";
+	return "7.37";
 }
 
 // v7.21 power options and per-pass GPU times
@@ -354,6 +354,27 @@ SLPD_API int slpd_pk_unpack(slpd_pk *pk, int target, const slpd_pk_layout *layou
 		return -1;
 	}
 	return 0;
+}
+
+SLPD_API int slpd_pk_unpack_async(slpd_pk *pk, int target, const slpd_pk_layout *layout, double *ms, char *err, size_t errlen)
+{
+	if (!layout)
+		return -1;
+	PackedLayout l;
+	l.mode = layout->mode;
+	l.width = layout->width;
+	l.height = layout->height;
+	l.packed_height = layout->packed_height;
+	l.strip = layout->strip;
+	std::string es;
+	int r = reinterpret_cast<Unpacker *>(pk)->unpack_async(target, l, ms, &es);
+	if (err && errlen) { if (!es.empty()) copy_err(es, err, errlen); else err[0] = 0; }
+	return r;
+}
+
+SLPD_API int slpd_pk_async_busy(slpd_pk *pk, int target)
+{
+	return reinterpret_cast<Unpacker *>(pk)->async_busy(target) ? 1 : 0;
 }
 
 SLPD_API int slpd_pk_rgba_export(slpd_pk *pk, int target, slpd_rgba *out, char *err, size_t errlen)

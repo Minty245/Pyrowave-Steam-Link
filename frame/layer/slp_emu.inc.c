@@ -65,6 +65,7 @@ typedef int (*pfn_slpd_pk_import_l)(void *, int, uint32_t, uint32_t, uint32_t, u
 typedef void (*pfn_slpd_pk_release_l)(void *, int);
 typedef int (*pfn_slpd_pk_unpack_l)(void *, int, const slpd_pk_layout_l *, double *, char *, size_t);
 typedef int (*pfn_slpd_pk_rgba_export_l)(void *, int, slpd_rgba_l *, char *, size_t);
+typedef int (*pfn_slpd_pk_unpack_async_l)(void *, int, const slpd_pk_layout_l *, double *, char *, size_t);   /* v7.37 */
 
 static __thread int g_internal;   // set while our own decoder creates its Vulkan instance
 
@@ -182,6 +183,7 @@ static pfn_slpd_pk_import_l p_pk_import;
 static pfn_slpd_pk_release_l p_pk_release;
 static pfn_slpd_pk_unpack_l p_pk_unpack;
 static pfn_slpd_pk_rgba_export_l p_pk_rgba_export;
+static pfn_slpd_pk_unpack_async_l p_pk_unpack_async;   /* v7.37, optional */
 static int g_rgba_compressed, g_no_merge, g_exact_pyramid;     /* v7.21: arm files, see below */
 static int g_fc_armed;      // v7.19: ~/.local/lib/slp/FULLCOLOUR or /tmp/slp_fullcolour present
 static int g_fc;            // v7.19: the current decoder is in full-colour mode
@@ -293,6 +295,7 @@ static int emu_load_library(void)
     p_pk_release = (pfn_slpd_pk_release_l)dlsym(h, "slpd_pk_release");
     p_pk_unpack = (pfn_slpd_pk_unpack_l)dlsym(h, "slpd_pk_unpack");
     p_pk_rgba_export = (pfn_slpd_pk_rgba_export_l)dlsym(h, "slpd_pk_rgba_export");
+    p_pk_unpack_async = (pfn_slpd_pk_unpack_async_l)dlsym(h, "slpd_pk_unpack_async");   /* v7.37 */
     if (!p_pk_destroy || !p_pk_import || !p_pk_release || !p_pk_unpack || !p_pk_rgba_export) p_pk_create = NULL;
     {
         typedef const char *(*pfn_ver)(void);
@@ -683,8 +686,9 @@ static struct {
     pthread_t thr;
     int thr_started;
     // stats
-    uint64_t frames, unpacked, errors;
+    uint64_t frames, unpacked, errors, async_n;
     double ms_sum, ms_max, last_log;
+    int async;               // v7.37: 1 = hand the surface back before the rebuild finishes (vrcompositor waits for it)
 } g_pk = {.fd = -1, .cur = {-1, 0, 0, 0, 0}};
 static pthread_mutex_t g_pk_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_pk_cv = PTHREAD_COND_INITIALIZER;      // pending imports / import done
@@ -795,6 +799,13 @@ static void pk_watch_start(int fd)
         if (set_c) set_c(g_pk.u, compressed);
         slog("HEVC FULL COLOUR: unpacker ready on %s; shared images %s", msg,
              !set_c ? "LINEAR (decoder library older than v7.33)" : compressed ? "compressed (UBWC) where the driver allows" : "LINEAR (RGBA_LINEAR)");
+        // v7.37: asynchronous rebuild (vrlink gets the surface back as soon as the hardware decode is done; the
+        // rebuild's completion fence travels with the shared image and vrcompositor's layer waits for it). Off switch:
+        // ~/.local/lib/slp/FC_SYNC_REBUILD.
+        snprintf(lp, sizeof(lp), "%s/.local/lib/slp/FC_SYNC_REBUILD", home ? home : "/home/steamos");
+        g_pk.async = p_pk_unpack_async && !file_exists(lp);
+        slog("HEVC FULL COLOUR: rebuild %s", g_pk.async ? "asynchronous (vrlink gets each surface back right after the hardware decode)"
+             : !p_pk_unpack_async ? "synchronous (decoder library older than v7.37)" : "synchronous (FC_SYNC_REBUILD)");
     }
     if (!g_pk.u) return;
     pthread_mutex_lock(&g_pk_mu);
@@ -923,20 +934,27 @@ static void pk_ioctl(int fd, unsigned long req, void *arg, int pre, int ret)
     }
     char err[256] = {0};
     double ms = 0;
-    if (p_pk_unpack(g_pk.u, target, &lay, &ms, err, sizeof(err)) != 0) {
+    int ar = -2;
+    if (g_pk.async) {
+        ar = p_pk_unpack_async(g_pk.u, target, &lay, &ms, err, sizeof(err));
+        if (ar == 0 && err[0]) { slog("HEVC FULL COLOUR: %s", err); g_pk.async = 0; }   // the library fell back
+    }
+    if (ar == -1 || (ar == -2 && p_pk_unpack(g_pk.u, target, &lay, &ms, err, sizeof(err)) != 0)) {
         if (g_pk.errors++ < 10) slog("HEVC FULL COLOUR: unpack failed: %s", err);
     } else {
         g_pk.unpacked++;
+        g_pk.async_n += ar == 1;
         g_pk.ms_sum += ms;
         if (ms > g_pk.ms_max) g_pk.ms_max = ms;
     }
     double now = mono_ms();
     if (now - g_pk.last_log >= 10000.0) {
         if (g_pk.last_log > 0 && g_pk.unpacked)
-            slog("HEVC FULL COLOUR: %llu frames, %llu rebuilt (%s), unpack avg %.2f ms max %.2f ms, %llu errors",
+            slog("HEVC FULL COLOUR: %llu frames, %llu rebuilt (%s, %llu asynchronously), %s avg %.2f ms max %.2f ms, %llu errors",
                  (unsigned long long)g_pk.frames, (unsigned long long)g_pk.unpacked,
-                 lay.mode == 4 ? "4:4:4 insets" : lay.mode >= 2 ? "4:4:4" : lay.mode == 1 ? "4:2:2" : "4:2:0", g_pk.ms_sum / (double)g_pk.unpacked, g_pk.ms_max,
-                 (unsigned long long)g_pk.errors);
+                 lay.mode == 4 ? "4:4:4 insets" : lay.mode >= 2 ? "4:4:4" : lay.mode == 1 ? "4:2:2" : "4:2:0",
+                 (unsigned long long)g_pk.async_n, g_pk.async ? "time vrlink waits for us (submit only)" : "unpack",
+                 g_pk.ms_sum / (double)g_pk.unpacked, g_pk.ms_max, (unsigned long long)g_pk.errors);
         g_pk.last_log = now;
         g_pk.ms_max = 0;
     }

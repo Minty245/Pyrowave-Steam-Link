@@ -892,7 +892,7 @@ static void install_hooks(void)
     open_log();
     char exe[256] = {0};
     if (readlink("/proc/self/exe", exe, sizeof(exe) - 1) < 0) exe[0] = 0;
-    slog("slp layer v7.34 loaded into pid %d (%s), mode %d; decoder stand-in %s", (int)getpid(), exe, g_active,
+    slog("slp layer v7.37 loaded into pid %d (%s), mode %d; decoder stand-in %s", (int)getpid(), exe, g_active,
          emu_armed() ? "ARMED (auto-detect: Pyrowave streams decoded by Pyrowave, HEVC streams by the hardware)" : "not armed (observe-only)");
     if (g_active != 1) {
         slog("compositor mode: %s%s, no GOT patching", g_cfc ? "FULL COLOUR (shared-image swap of the stream views)" : "",
@@ -1358,8 +1358,27 @@ typedef struct {
     uint64_t ino;
     uint32_t w, h;
     int tried, acked;
+    int dmafd1;   // v7.37: our image's dma-buf fd + 1 (0 = none), to wait for vrlink's asynchronous rebuild
 } cfc_entry;
 static cfc_entry g_cfc_tab[CFC_MAX];
+
+// v7.37: vrlink's layer may hand a surface back before its full-colour rebuild has finished; the rebuild's completion
+// fence is then attached to our shared image's dma-buf. Where vrcompositor puts a view of our image into a descriptor
+// set (right before it submits the frame that shows it), we take the image's pending write fences as a sync_file
+// (DMA_BUF_IOCTL_EXPORT_SYNC_FILE) and wait for them on the CPU: normally they signalled long ago (vrlink holds each
+// frame ~18 ms), so this costs a few microseconds.
+#ifndef DMA_BUF_IOCTL_EXPORT_SYNC_FILE
+struct dma_buf_export_sync_file { uint32_t flags; int32_t fd; };
+#define DMA_BUF_IOCTL_EXPORT_SYNC_FILE _IOWR('b', 2, struct dma_buf_export_sync_file)
+#endif
+#ifndef DMA_BUF_SYNC_READ
+#define DMA_BUF_SYNC_READ (1 << 0)
+#endif
+#define CFC_VIEWS 128
+static struct { VkImageView v; VkImage surf; } g_cfc_views[CFC_VIEWS];   // views of our images -> their surface
+static int g_cfc_views_next;
+static int g_cfc_sync_off;   // EXPORT_SYNC_FILE not available: nothing to wait for
+static struct { double last, wait_max; unsigned checks, waited, timeouts; } g_cfc_ws;
 static atomic_int g_cfc_live;         // acked entries (barrier fast path)
 static pthread_mutex_t g_cfc_mu = PTHREAD_MUTEX_INITIALIZER;        // the table only (held briefly; barriers use it)
 static pthread_mutex_t g_cfc_sock_mu = PTHREAD_MUTEX_INITIALIZER;   // the socket (requests can take a while)
@@ -1449,6 +1468,7 @@ static void cfc_note_import(VkDevice d, VkImage surf, uint64_t ino)
     cfc_entry *e = cfc_find_locked(surf);
     for (int i = 0; !e && i < CFC_MAX; ++i) if (!g_cfc_tab[i].surf) e = &g_cfc_tab[i];
     if (e) {
+        if (e->dmafd1 > 0) close(e->dmafd1 - 1);   // v7.37
         memset(e, 0, sizeof(*e));
         e->dev = d; e->surf = surf; e->ino = ino; e->w = w; e->h = h;
     }
@@ -1469,10 +1489,12 @@ static void cfc_free(VkDevice d, VkImage img, VkDeviceMemory mem)
 }
 
 // GET + import of the shared image into vrcompositor's device (no table lock held: this talks to vrlink).
-static int cfc_import(VkDevice d, VkImage surf, uint64_t ino, uint32_t sw, uint32_t sh, VkImage *img_out, VkDeviceMemory *mem_out)
+static int cfc_import(VkDevice d, VkImage surf, uint64_t ino, uint32_t sw, uint32_t sh, VkImage *img_out, VkDeviceMemory *mem_out,
+                      int *dmafd_out)
 {
     *img_out = VK_NULL_HANDLE;
     *mem_out = VK_NULL_HANDLE;
+    *dmafd_out = -1;
     fc_rep rep;
     int fd = -1;
     double t0 = mono_ms();
@@ -1534,6 +1556,7 @@ static int cfc_import(VkDevice d, VkImage surf, uint64_t ino, uint32_t sw, uint3
         VkImportMemoryFdInfoKHR imp = {VK_STRUCTURE_TYPE_IMPORT_MEMORY_FD_INFO_KHR};
         imp.handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
         imp.fd = fd;
+        *dmafd_out = fcntl(fd, F_DUPFD_CLOEXEC, 3);   // v7.37: our own handle, for the rebuild's fence
         VkMemoryDedicatedAllocateInfo ded = {VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO};
         ded.pNext = &imp;
         ded.image = img;
@@ -1549,6 +1572,7 @@ static int cfc_import(VkDevice d, VkImage surf, uint64_t ino, uint32_t sw, uint3
     }
     if (fd >= 0) close(fd);
     if (why) {
+        if (*dmafd_out >= 0) { close(*dmafd_out); *dmafd_out = -1; }
         slog("FULLCOLOUR: surface %p (%ux%u): importing the shared image (%ux%u fmt %u) failed (%s, %d); NV12 kept", (void *)surf,
              sw, sh, rep.width, rep.height, (unsigned)rep.vk_format, why, (int)r);
         cfc_free(d, img, mem);
@@ -1584,12 +1608,17 @@ static int cfc_view(VkDevice d, const VkImageViewCreateInfo *ci, const VkAllocat
     if (need) {
         VkImage img;
         VkDeviceMemory mem;
-        if (cfc_import(ed, ci->image, ino, sw, sh, &img, &mem)) {
+        int dfd = -1;
+        if (cfc_import(ed, ci->image, ino, sw, sh, &img, &mem, &dfd)) {
             pthread_mutex_lock(&g_cfc_mu);
             e = cfc_find_locked(ci->image);
-            if (e && e->ino == ino && !e->img) { e->img = img; e->mem = mem; img = VK_NULL_HANDLE; mem = VK_NULL_HANDLE; }
+            if (e && e->ino == ino && !e->img) {
+                e->img = img; e->mem = mem; img = VK_NULL_HANDLE; mem = VK_NULL_HANDLE;
+                e->dmafd1 = dfd + 1; dfd = -1;
+            }
             pthread_mutex_unlock(&g_cfc_mu);
             cfc_free(ed, img, mem);   // only if the surface went away meanwhile
+            if (dfd >= 0) close(dfd);
         }
     }
     // 2. the view of our image
@@ -1610,6 +1639,11 @@ static int cfc_view(VkDevice d, const VkImageViewCreateInfo *ci, const VkAllocat
         if (r == VK_SUCCESS) {
             ok = 1;
             *res = r;
+            int slot = -1;   // v7.37: remember which surface this view shows
+            for (int i = 0; i < CFC_VIEWS && slot < 0; ++i) if (g_cfc_views[i].v == *out || !g_cfc_views[i].v) slot = i;
+            if (slot < 0) slot = g_cfc_views_next++ % CFC_VIEWS;
+            g_cfc_views[slot].v = *out;
+            g_cfc_views[slot].surf = ci->image;
             if (!e->acked) { e->acked = 1; atomic_fetch_add(&g_cfc_live, 1); send_ack = 1; }
         } else {
             slog("FULLCOLOUR: surface %p: view of the shared image failed (%d); NV12 kept", (void *)e->surf, (int)r);
@@ -1648,6 +1682,11 @@ static VKAPI_ATTR void VKAPI_CALL slp_DestroyImage(VkDevice d, VkImage img, cons
         pthread_mutex_unlock(&g_cfc_mu);
         if (copy.surf) {
             // vrcompositor destroys its views first, so ours (of our image) are gone too
+            pthread_mutex_lock(&g_cfc_mu);
+            for (int i = 0; i < CFC_VIEWS; ++i)
+                if (g_cfc_views[i].surf == copy.surf) { g_cfc_views[i].v = VK_NULL_HANDLE; g_cfc_views[i].surf = VK_NULL_HANDLE; }
+            pthread_mutex_unlock(&g_cfc_mu);
+            if (copy.dmafd1 > 0) close(copy.dmafd1 - 1);
             cfc_free(copy.dev, copy.img, copy.mem);
             fc_rep rep;
             if (copy.img || copy.acked) cfc_request(FC_NACK, copy.ino, &rep, NULL);   // vrlink: back to NV12
@@ -1912,11 +1951,70 @@ static void cp_log_writes(const char *fn, uint32_t n, const VkWriteDescriptorSet
     }
 }
 
+// v7.37: wait (CPU) until the rebuild of the surface shown by view v has finished; see g_cfc_views.
+static void cfc_wait_view(VkImageView v)
+{
+    if (!v || g_cfc_sync_off) return;
+    int fd = -1;
+    pthread_mutex_lock(&g_cfc_mu);
+    for (int i = 0; i < CFC_VIEWS; ++i)
+        if (g_cfc_views[i].v == v) {
+            cfc_entry *e = cfc_find_locked(g_cfc_views[i].surf);
+            if (e && e->dmafd1 > 0) fd = fcntl(e->dmafd1 - 1, F_DUPFD_CLOEXEC, 3);   // our own copy: no lock while waiting
+            break;
+        }
+    pthread_mutex_unlock(&g_cfc_mu);
+    if (fd < 0) return;
+    struct dma_buf_export_sync_file es = {DMA_BUF_SYNC_READ, -1};
+    int r = ioctl(fd, DMA_BUF_IOCTL_EXPORT_SYNC_FILE, &es);
+    close(fd);
+    if (r != 0 || es.fd < 0) {
+        if (errno == ENOTTY || errno == EINVAL) {
+            g_cfc_sync_off = 1;
+            slog("FULLCOLOUR: DMA_BUF_IOCTL_EXPORT_SYNC_FILE unavailable (%s): not waiting for vrlink's rebuilds", strerror(errno));
+        }
+        return;
+    }
+    struct pollfd p = {es.fd, POLLIN, 0};
+    double t0 = mono_ms(), waited = 0;
+    int ready = poll(&p, 1, 0) > 0;
+    if (!ready) {
+        ready = poll(&p, 1, 12) > 0;   // longer than any rebuild; a timeout shows the frame anyway (as v7.36 never waited)
+        waited = mono_ms() - t0;
+    }
+    close(es.fd);
+    pthread_mutex_lock(&g_cfc_mu);
+    g_cfc_ws.checks++;
+    if (waited > 0) { g_cfc_ws.waited++; if (waited > g_cfc_ws.wait_max) g_cfc_ws.wait_max = waited; }
+    if (!ready) g_cfc_ws.timeouts++;
+    double now = mono_ms();
+    int log = 0;
+    unsigned ch = 0, wt = 0, to = 0;
+    double wm = 0;
+    if (now - g_cfc_ws.last >= 10000.0) {
+        log = g_cfc_ws.last > 0;
+        ch = g_cfc_ws.checks; wt = g_cfc_ws.waited; to = g_cfc_ws.timeouts; wm = g_cfc_ws.wait_max;
+        memset(&g_cfc_ws, 0, sizeof(g_cfc_ws));
+        g_cfc_ws.last = now;
+    }
+    pthread_mutex_unlock(&g_cfc_mu);
+    if (log)
+        slog("FULLCOLOUR: %u frames picked up in 10 s; %u had to wait for vrlink's rebuild (longest %.2f ms), %u timed out", ch, wt,
+             wm, to);
+}
+
 static VKAPI_ATTR void VKAPI_CALL slp_UpdateDescriptorSets(VkDevice d, uint32_t nw, const VkWriteDescriptorSet *w,
                                                            uint32_t nc, const VkCopyDescriptorSet *c)
 {
     PFN_vkUpdateDescriptorSets next = NEXT_DEV(d, PFN_vkUpdateDescriptorSets, "vkUpdateDescriptorSets");
-    if (g_active == 2 && w) cp_log_writes("vkUpdateDescriptorSets", nw, w);
+    if (g_active == 2 && w && g_cp_log) cp_log_writes("vkUpdateDescriptorSets", nw, w);
+    if (g_active == 2 && g_cfc && w && !g_cfc_sync_off && atomic_load(&g_cfc_live) > 0)   // v7.37
+        for (uint32_t i = 0; i < nw; ++i) {
+            if (!w[i].pImageInfo || (w[i].descriptorType != VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER &&
+                                     w[i].descriptorType != VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE))
+                continue;
+            for (uint32_t k = 0; k < w[i].descriptorCount; ++k) cfc_wait_view(w[i].pImageInfo[k].imageView);
+        }
     if (next) next(d, nw, w, nc, c);
 }
 
@@ -1966,6 +2064,7 @@ static PFN_vkVoidFunction slp_device_hook(const char *name)
     if (!strcmp(name, "vkCreateSamplerYcbcrConversionKHR")) return (PFN_vkVoidFunction)slp_CreateSamplerYcbcrConversionKHR;
     if (g_active == 2 && g_cfc) {   // v7.19 full colour
         if (!strcmp(name, "vkDestroyImage")) return (PFN_vkVoidFunction)slp_DestroyImage;
+        if (!strcmp(name, "vkUpdateDescriptorSets")) return (PFN_vkVoidFunction)slp_UpdateDescriptorSets;   // v7.37
         if (!strcmp(name, "vkCmdPipelineBarrier")) return (PFN_vkVoidFunction)slp_CmdPipelineBarrier;
         if (!strcmp(name, "vkCmdPipelineBarrier2")) return (PFN_vkVoidFunction)slp_CmdPipelineBarrier2;
         if (!strcmp(name, "vkCmdPipelineBarrier2KHR")) return (PFN_vkVoidFunction)slp_CmdPipelineBarrier2KHR;
