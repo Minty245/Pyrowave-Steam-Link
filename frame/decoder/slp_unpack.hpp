@@ -48,6 +48,11 @@ public:
 	void release(int index);
 	// Rebuilds the picture into the surface's RGBA image and waits for the GPU. ms: GPU-side wall time (submit to done).
 	bool unpack(int index, const PackedLayout &l, double *ms, std::string *err);
+	// v7.37: the same rebuild without waiting for the GPU: its completion fence is attached to the shared RGBA image's
+	// dma-buf (vrcompositor's layer waits for it). 1 = submitted asynchronously, 0 = done synchronously (async not
+	// available; err then says why, once), -1 = failed. ms: CPU time of the call.
+	int unpack_async(int index, const PackedLayout &l, double *ms, std::string *err);
+	bool async_busy(int index);   // an async rebuild of this surface is still on the GPU
 	bool rgba_export(int index, RgbaExport *out, std::string *err);
 
 	// Self-test (hosts without dma-buf modifiers, e.g. lavapipe): a local 2-plane surface filled from 16-bit planes

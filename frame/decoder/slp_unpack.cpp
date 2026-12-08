@@ -11,11 +11,22 @@
 #include "unpack_spv.h"
 
 #include <algorithm>
+#include <cerrno>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <mutex>
+#include <sys/ioctl.h>
 #include <unistd.h>
+
+// v7.37: dma-buf implicit-fence ioctls (Linux 6.0+), defined here in case the toolchain's headers are older
+#ifndef DMA_BUF_IOCTL_IMPORT_SYNC_FILE
+struct dma_buf_import_sync_file { uint32_t flags; int32_t fd; };
+#define DMA_BUF_IOCTL_IMPORT_SYNC_FILE _IOW('b', 3, struct dma_buf_import_sync_file)
+#endif
+#ifndef DMA_BUF_SYNC_WRITE
+#define DMA_BUF_SYNC_WRITE (2 << 0)
+#endif
 
 namespace slp
 {
@@ -49,6 +60,12 @@ struct Surf
 	uint64_t rmod = 0, roffset = 0, rpitch = 0, rsize = 0;
 	bool rexport = false;
 	int pipe = -1;
+	// v7.37 asynchronous rebuild: own command buffer and fence (the shared one may still be in flight), and the RGBA
+	// image's dma-buf, to which each rebuild's completion fence is attached for vrcompositor to wait on
+	VkCommandBuffer acmd = VK_NULL_HANDLE;
+	VkFence afence = VK_NULL_HANDLE;
+	bool apending = false;
+	int rfd = -1;
 };
 
 struct Pipe
@@ -78,6 +95,9 @@ struct Unpacker::Impl
 	VkCommandBuffer cmd = VK_NULL_HANDLE;
 	VkFence fence = VK_NULL_HANDLE;
 	VkShaderModule sh = VK_NULL_HANDLE;
+	bool has_sem_fd = false;              // v7.37: VK_KHR_external_semaphore_fd
+	bool async_off = false;               // v7.37: async rebuild failed once: synchronous from then on
+	VkSemaphore asem = VK_NULL_HANDLE;    // signalled by each async rebuild, exported as a sync_file
 	std::vector<Pipe> pipes;
 	std::vector<Surf> surfs;
 	std::mutex mu;
@@ -328,6 +348,14 @@ struct Unpacker::Impl
 
 	void destroy_surface(Surf &t)
 	{
+		if (t.afence) {
+			if (t.apending) vkWaitForFences(device, 1, &t.afence, VK_TRUE, 1000000000ull);
+			vkDestroyFence(device, t.afence, nullptr);
+			t.afence = VK_NULL_HANDLE;
+		}
+		if (t.acmd) { vkFreeCommandBuffers(device, pool, 1, &t.acmd); t.acmd = VK_NULL_HANDLE; }
+		t.apending = false;
+		if (t.rfd >= 0) { close(t.rfd); t.rfd = -1; }
 		if (t.set && t.pipe >= 0) vkFreeDescriptorSets(device, pipes[t.pipe].pool, 1, &t.set);
 		if (t.view) vkDestroyImageView(device, t.view, nullptr);
 		if (t.img) vkDestroyImage(device, t.img, nullptr);
@@ -365,6 +393,7 @@ Unpacker::~Unpacker()
 		}
 		if (m.sh) vkDestroyShaderModule(m.device, m.sh, nullptr);
 		if (m.fence) vkDestroyFence(m.device, m.fence, nullptr);
+		if (m.asem) vkDestroySemaphore(m.device, m.asem, nullptr);
 		if (m.pool) vkDestroyCommandPool(m.device, m.pool, nullptr);
 		vkDestroyDevice(m.device, nullptr);
 	}
@@ -432,8 +461,10 @@ bool Unpacker::init(std::string *err)
 	};
 	std::vector<const char *> dev_exts;
 	for (const char *w : {VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME, VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME,
-	                      VK_EXT_IMAGE_DRM_FORMAT_MODIFIER_EXTENSION_NAME, VK_EXT_QUEUE_FAMILY_FOREIGN_EXTENSION_NAME})
+	                      VK_EXT_IMAGE_DRM_FORMAT_MODIFIER_EXTENSION_NAME, VK_EXT_QUEUE_FAMILY_FOREIGN_EXTENSION_NAME,
+	                      VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME})
 		if (has(w)) dev_exts.push_back(w);
+	m.has_sem_fd = has(VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME);
 	m.has_foreign = has(VK_EXT_QUEUE_FAMILY_FOREIGN_EXTENSION_NAME);
 	m.has_modifiers = has(VK_EXT_IMAGE_DRM_FORMAT_MODIFIER_EXTENSION_NAME) && has(VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME);
 	float prio = 1.0f;
@@ -539,45 +570,177 @@ void Unpacker::release(int index)
 	m.destroy_surface(m.surfs[index]);
 }
 
+// Records one rebuild of surface t into c (barriers, dispatch, barriers).
+static void record_unpack(Unpacker::Impl &m, Surf &t, const PackedLayout &l, VkCommandBuffer c)
+{
+	const Pipe &p = m.pipes[t.pipe];
+	const uint32_t fam = t.external ? m.foreign() : VK_QUEUE_FAMILY_IGNORED;
+	const uint32_t rfam = t.rexport ? m.foreign() : VK_QUEUE_FAMILY_IGNORED;
+	const uint32_t own = (t.external || t.rexport) ? m.family : VK_QUEUE_FAMILY_IGNORED;
+	// acquire: the decoder wrote the surface (V4L2 says the frame is done); vrcompositor sampled the RGBA image before
+	Unpacker::Impl::barrier(c, t.img, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_2_NONE, 0,
+	                        VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT, fam,
+	                        t.external ? own : VK_QUEUE_FAMILY_IGNORED);
+	Unpacker::Impl::barrier(c, t.rimg, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_2_NONE, 0,
+	                        VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, rfam,
+	                        t.rexport ? own : VK_QUEUE_FAMILY_IGNORED);
+	vkCmdBindPipeline(c, VK_PIPELINE_BIND_POINT_COMPUTE, p.pipe);
+	vkCmdBindDescriptorSets(c, VK_PIPELINE_BIND_POINT_COMPUTE, p.pl, 0, 1, &t.set, 0, nullptr);
+	int32_t pc[8] = {l.width, l.height, l.packed_height, l.strip, l.mode, int32_t(t.w), int32_t(t.h), 0};
+	vkCmdPushConstants(c, p.pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), pc);
+	// v7.33: only the picture's rows: the rows below stay black from the clear at import (vrcompositor never shows
+	// them), which saved a quarter (4:2:2) to half (4:4:4) of the work and writes per frame
+	vkCmdDispatch(c, (t.w + 15) / 16, (uint32_t(std::min(int(t.h), l.height)) + 15) / 16, 1);
+	// release both back
+	Unpacker::Impl::barrier(c, t.rimg, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+	                        VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_PIPELINE_STAGE_2_NONE, 0,
+	                        t.rexport ? own : VK_QUEUE_FAMILY_IGNORED, rfam);
+	Unpacker::Impl::barrier(c, t.img, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+	                        VK_ACCESS_2_SHADER_SAMPLED_READ_BIT, VK_PIPELINE_STAGE_2_NONE, 0,
+	                        t.external ? own : VK_QUEUE_FAMILY_IGNORED, fam);
+}
+
+static bool layout_fits(const Surf &t, const PackedLayout &l)
+{
+	// v7.31: the decoder pads its surfaces (width to its tile alignment, e.g. 1280 -> 1344, 704 -> 768; height to 32), so
+	// the picture only has to fit inside the surface
+	return !(l.width > int(t.w) || l.packed_height > int(t.h) || l.height <= 0 || l.height > l.packed_height || l.width < 2);
+}
+
 bool Unpacker::unpack(int index, const PackedLayout &l, double *ms, std::string *err)
 {
 	Impl &m = *impl;
 	std::lock_guard<std::mutex> lk(m.mu);
 	if (index < 0 || size_t(index) >= m.surfs.size() || !m.surfs[index].used) return ufail(err, "unpack: unknown surface");
 	Surf &t = m.surfs[index];
-	// v7.31: the decoder pads its surfaces (width to its tile alignment, e.g. 1280 -> 1344, 704 -> 768; height to 32), so
-	// the picture only has to fit inside the surface
-	if (l.width > int(t.w) || l.packed_height > int(t.h) || l.height <= 0 || l.height > l.packed_height || l.width < 2)
-		return ufail(err, "unpack: layout does not fit the surface");
+	if (!layout_fits(t, l)) return ufail(err, "unpack: layout does not fit the surface");
 	auto t0 = std::chrono::steady_clock::now();
-	const Pipe &p = m.pipes[t.pipe];
+	if (t.apending) {   // v7.37: an async rebuild of this surface may still be on the GPU
+		vkWaitForFences(m.device, 1, &t.afence, VK_TRUE, 1000000000ull);
+		vkResetFences(m.device, 1, &t.afence);
+		t.apending = false;
+	}
 	m.begin();
-	const uint32_t fam = t.external ? m.foreign() : VK_QUEUE_FAMILY_IGNORED;
-	const uint32_t rfam = t.rexport ? m.foreign() : VK_QUEUE_FAMILY_IGNORED;
-	const uint32_t own = (t.external || t.rexport) ? m.family : VK_QUEUE_FAMILY_IGNORED;
-	// acquire: the decoder wrote the surface (V4L2 says the frame is done); vrcompositor sampled the RGBA image before
-	Impl::barrier(m.cmd, t.img, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_2_NONE, 0,
-	              VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT, fam,
-	              t.external ? own : VK_QUEUE_FAMILY_IGNORED);
-	Impl::barrier(m.cmd, t.rimg, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_2_NONE, 0,
-	              VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, rfam,
-	              t.rexport ? own : VK_QUEUE_FAMILY_IGNORED);
-	vkCmdBindPipeline(m.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p.pipe);
-	vkCmdBindDescriptorSets(m.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p.pl, 0, 1, &t.set, 0, nullptr);
-	int32_t pc[8] = {l.width, l.height, l.packed_height, l.strip, l.mode, int32_t(t.w), int32_t(t.h), 0};
-	vkCmdPushConstants(m.cmd, p.pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), pc);
-	// v7.33: only the picture's rows: the rows below stay black from the clear at import (vrcompositor never shows
-	// them), which saved a quarter (4:2:2) to half (4:4:4) of the work and writes per frame
-	vkCmdDispatch(m.cmd, (t.w + 15) / 16, (uint32_t(std::min(int(t.h), l.height)) + 15) / 16, 1);
-	// release both back
-	Impl::barrier(m.cmd, t.rimg, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
-	              VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_PIPELINE_STAGE_2_NONE, 0, t.rexport ? own : VK_QUEUE_FAMILY_IGNORED, rfam);
-	Impl::barrier(m.cmd, t.img, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
-	              VK_ACCESS_2_SHADER_SAMPLED_READ_BIT, VK_PIPELINE_STAGE_2_NONE, 0, t.external ? own : VK_QUEUE_FAMILY_IGNORED, fam);
+	record_unpack(m, t, l, m.cmd);
 	vkEndCommandBuffer(m.cmd);
 	bool ok = m.submit_wait(err, "vkQueueSubmit(unpack)");
 	if (ms) *ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
 	return ok;
+}
+
+// v7.37: the rebuild without waiting for it. The GPU's completion fence goes onto the shared RGBA image's dma-buf as a
+// write fence (DMA_BUF_IOCTL_IMPORT_SYNC_FILE), where vrcompositor's layer waits for it before it uses the image. If
+// any step is not available, this waits for the GPU like unpack() (and stays synchronous from then on).
+int Unpacker::unpack_async(int index, const PackedLayout &l, double *ms, std::string *err)
+{
+	Impl &m = *impl;
+	std::lock_guard<std::mutex> lk(m.mu);
+	if (index < 0 || size_t(index) >= m.surfs.size() || !m.surfs[index].used) return ufail(err, "unpack: unknown surface"), -1;
+	Surf &t = m.surfs[index];
+	if (!layout_fits(t, l)) return ufail(err, "unpack: layout does not fit the surface"), -1;
+	auto t0 = std::chrono::steady_clock::now();
+	const char *why = nullptr;
+	VkResult r = VK_SUCCESS;
+	if (m.async_off) why = "off";
+	else if (!m.has_sem_fd) why = "VK_KHR_external_semaphore_fd missing";
+	else if (!t.rexport) why = "RGBA image not shared";
+	if (!why && !m.asem) {
+		VkExportSemaphoreCreateInfo ex = {VK_STRUCTURE_TYPE_EXPORT_SEMAPHORE_CREATE_INFO};
+		ex.handleTypes = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT;
+		VkSemaphoreCreateInfo sci = {VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
+		sci.pNext = &ex;
+		if ((r = vkCreateSemaphore(m.device, &sci, nullptr, &m.asem))) { m.asem = VK_NULL_HANDLE; why = "vkCreateSemaphore(sync_file)"; }
+	}
+	if (!why && t.rfd < 0) {
+		VkMemoryGetFdInfoKHR gi = {VK_STRUCTURE_TYPE_MEMORY_GET_FD_INFO_KHR};
+		gi.memory = t.rmem;
+		gi.handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
+		if ((r = vkGetMemoryFdKHR(m.device, &gi, &t.rfd)) || t.rfd < 0) { t.rfd = -1; why = "vkGetMemoryFdKHR(RGBA)"; }
+	}
+	if (!why && !t.acmd) {
+		VkCommandBufferAllocateInfo ai = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+		ai.commandPool = m.pool;
+		ai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+		ai.commandBufferCount = 1;
+		VkFenceCreateInfo fci = {VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+		if ((r = vkAllocateCommandBuffers(m.device, &ai, &t.acmd))) { t.acmd = VK_NULL_HANDLE; why = "vkAllocateCommandBuffers"; }
+		else if ((r = vkCreateFence(m.device, &fci, nullptr, &t.afence))) { t.afence = VK_NULL_HANDLE; why = "vkCreateFence"; }
+	}
+	if (why) {
+		if (!m.async_off) {
+			m.async_off = true;
+			std::string e = std::string("asynchronous rebuild unavailable (") + why + "): waiting for each rebuild";
+			if (err) *err = e;
+		}
+		// synchronous, as unpack()
+		if (t.apending) { vkWaitForFences(m.device, 1, &t.afence, VK_TRUE, 1000000000ull); vkResetFences(m.device, 1, &t.afence); t.apending = false; }
+		m.begin();
+		record_unpack(m, t, l, m.cmd);
+		vkEndCommandBuffer(m.cmd);
+		std::string e2;
+		bool ok = m.submit_wait(&e2, "vkQueueSubmit(unpack)");
+		if (ms) *ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+		if (!ok) { if (err) *err = e2; return -1; }
+		return 0;
+	}
+	// the previous rebuild of this surface finished long ago (vrlink only hands a surface back after showing it)
+	if (t.apending) {
+		vkWaitForFences(m.device, 1, &t.afence, VK_TRUE, 1000000000ull);
+		vkResetFences(m.device, 1, &t.afence);
+		t.apending = false;
+	}
+	VkCommandBufferBeginInfo bi = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+	bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+	vkResetCommandBuffer(t.acmd, 0);
+	vkBeginCommandBuffer(t.acmd, &bi);
+	record_unpack(m, t, l, t.acmd);
+	vkEndCommandBuffer(t.acmd);
+	VkSubmitInfo si = {VK_STRUCTURE_TYPE_SUBMIT_INFO};
+	si.commandBufferCount = 1;
+	si.pCommandBuffers = &t.acmd;
+	si.signalSemaphoreCount = 1;
+	si.pSignalSemaphores = &m.asem;
+	if ((r = vkQueueSubmit(m.queue, 1, &si, t.afence))) return ufail(err, "vkQueueSubmit(unpack async)", r), -1;
+	t.apending = true;
+	// the sync_file of this submit (exporting it also resets the semaphore for the next one)
+	VkSemaphoreGetFdInfoKHR gf = {VK_STRUCTURE_TYPE_SEMAPHORE_GET_FD_INFO_KHR};
+	gf.semaphore = m.asem;
+	gf.handleType = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT;
+	int sfd = -1;
+	r = vkGetSemaphoreFdKHR(m.device, &gf, &sfd);
+	bool attached = false;
+	int eno = 0;
+	if (!r && sfd >= 0) {
+		struct dma_buf_import_sync_file is = {DMA_BUF_SYNC_WRITE, sfd};
+		attached = ioctl(t.rfd, DMA_BUF_IOCTL_IMPORT_SYNC_FILE, &is) == 0;
+		if (!attached) eno = errno;
+		close(sfd);
+	}
+	if (!attached) {
+		// nothing for vrcompositor to wait on: finish here, and stay synchronous from now on
+		vkWaitForFences(m.device, 1, &t.afence, VK_TRUE, 2000000000ull);
+		vkResetFences(m.device, 1, &t.afence);
+		t.apending = false;
+		m.async_off = true;
+		char b[160];
+		if (r || sfd < 0) snprintf(b, sizeof(b), "asynchronous rebuild unavailable (vkGetSemaphoreFdKHR(sync_file) %d): waiting for each rebuild", int(r));
+		else snprintf(b, sizeof(b), "asynchronous rebuild unavailable (DMA_BUF_IOCTL_IMPORT_SYNC_FILE: %s): waiting for each rebuild", strerror(eno));
+		if (err) *err = b;
+		if (ms) *ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+		return 0;
+	}
+	if (ms) *ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+	return 1;
+}
+
+// v7.37: is an async rebuild of this surface still running on the GPU? (Statistics only.)
+bool Unpacker::async_busy(int index)
+{
+	Impl &m = *impl;
+	std::lock_guard<std::mutex> lk(m.mu);
+	if (index < 0 || size_t(index) >= m.surfs.size() || !m.surfs[index].used) return false;
+	Surf &t = m.surfs[index];
+	return t.apending && vkGetFenceStatus(m.device, t.afence) == VK_NOT_READY;
 }
 
 bool Unpacker::rgba_export(int index, RgbaExport *out, std::string *err)

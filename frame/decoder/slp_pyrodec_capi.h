@@ -152,6 +152,11 @@ SLPD_API int slpd_pk_import(slpd_pk *pk, int dmabuf_fd, uint32_t width, uint32_t
 SLPD_API void slpd_pk_release(slpd_pk *pk, int target);
 SLPD_API int slpd_pk_unpack(slpd_pk *pk, int target, const slpd_pk_layout *layout, double *ms, char *err, size_t errlen);   // 0 = ok
 SLPD_API int slpd_pk_rgba_export(slpd_pk *pk, int target, slpd_rgba *out, char *err, size_t errlen);   // 0 = ok
+// v7.37: slpd_pk_unpack without waiting for the GPU. Its completion fence is attached to the shared RGBA image's
+// dma-buf as a write fence; vrcompositor's layer waits for it before using the image. Returns 1 = submitted
+// asynchronously, 0 = done synchronously (async unavailable; err says why the first time), -1 = failed.
+SLPD_API int slpd_pk_unpack_async(slpd_pk *pk, int target, const slpd_pk_layout *layout, double *ms, char *err, size_t errlen);
+SLPD_API int slpd_pk_async_busy(slpd_pk *pk, int target);   // 1 = an async rebuild of this target is still on the GPU
 typedef slpd_pk *(*pfn_slpd_pk_create)(char *, size_t);
 typedef void (*pfn_slpd_pk_destroy)(slpd_pk *);
 typedef void (*pfn_slpd_pk_set_rgba_compressed)(slpd_pk *, int);
@@ -160,6 +165,8 @@ typedef int (*pfn_slpd_pk_import)(slpd_pk *, int, uint32_t, uint32_t, uint32_t, 
 typedef void (*pfn_slpd_pk_release)(slpd_pk *, int);
 typedef int (*pfn_slpd_pk_unpack)(slpd_pk *, int, const slpd_pk_layout *, double *, char *, size_t);
 typedef int (*pfn_slpd_pk_rgba_export)(slpd_pk *, int, slpd_rgba *, char *, size_t);
+typedef int (*pfn_slpd_pk_unpack_async)(slpd_pk *, int, const slpd_pk_layout *, double *, char *, size_t);
+typedef int (*pfn_slpd_pk_async_busy)(slpd_pk *, int);
 
 #ifdef __cplusplus
 }
