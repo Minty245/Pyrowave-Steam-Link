@@ -298,7 +298,7 @@ bool parse_capture(const fs::path &p, LatencyCapture *out)
         rows.push_back(r);
     }
     if (rows.size() < 60) return false;
-    std::vector<double> tot, pc, net, dec, disp;
+    std::vector<double> tot, pc, net, dec, disp, done;
     for (size_t i = rows.size() / 2; i < rows.size(); ++i) {
         const R &r = rows[i];
         tot.push_back((r.ill - r.wgp) / 1000.0);
@@ -306,6 +306,7 @@ bool parse_capture(const fs::path &p, LatencyCapture *out)
         net.push_back((r.recv - r.send_end) / 1000.0);
         dec.push_back((r.dec1 - r.dec0) / 1000.0);
         disp.push_back((r.ill - r.dec1) / 1000.0);
+        done.push_back((r.dec1 - r.wgp) / 1000.0);
     }
     out->frames = (int)tot.size();
     out->total_ms = median(tot);
@@ -313,6 +314,7 @@ bool parse_capture(const fs::path &p, LatencyCapture *out)
     out->net_ms = median(net);
     out->decode_ms = median(dec);
     out->display_ms = median(disp);
+    out->decoded_ms = median(done);
     out->valid = true;
     return true;
 }

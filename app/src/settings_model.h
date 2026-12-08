@@ -67,6 +67,7 @@ struct LatencyCapture {
     double net_ms = 0;         // Send End -> Receive
     double decode_ms = 0;      // Decode Start -> Decode End (our Frame layer)
     double display_ms = 0;     // Decode End -> Submit Illumination (Frame compositor + vrlink's safety margin)
+    double decoded_ms = 0;     // WGP Release -> Decode End: the span Steam Link's debug graph adds up as its total
 };
 // Folder with Steam's logs (empty if Steam is not found). $SLP_STEAM_LOGS overrides.
 std::filesystem::path steam_logs_dir();

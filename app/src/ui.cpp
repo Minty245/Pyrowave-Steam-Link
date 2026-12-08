@@ -350,12 +350,16 @@ struct App::Impl {
         const char *dash = "\xE2\x80\x94";
         double hz = std::round(status.fps);
         const LatencyCapture &cap = capture;
-        stats.push_back({"Total latency", cap.valid ? fmt("%.1f", cap.total_ms) : dash, cap.valid ? "ms" : "",
-                         cap.valid ? "render to photon \xC2\xB7 " + cap.when : "after vrlink's next timing capture", true});
-        latency_line = cap.valid ? std::string("Last vrlink timing capture, ") + cap.when +
-                                       fmt(": PC %.1f ms", cap.pc_ms) + fmt(" \xC2\xB7 network %.1f", cap.net_ms) +
+        // v2.9: game to decoded is the span Steam Link's debug graph adds up; render to photon (incl. the Frame's wait
+        // to show the picture) reads much higher than the graph, so it is only in the line below
+        stats.push_back({"Stream latency", cap.valid ? fmt("%.1f", cap.decoded_ms) : dash, cap.valid ? "ms" : "",
+                         cap.valid ? "game to decoded, as in the debug graph \xC2\xB7 " + cap.when : "after vrlink's next timing capture", true});
+        latency_line = cap.valid ? std::string("vrlink timing capture, ") + cap.when +
+                                       fmt(" (medians): PC %.1f ms", cap.pc_ms) + fmt(" \xC2\xB7 network %.1f", cap.net_ms) +
                                        fmt(" \xC2\xB7 Frame decode %.1f", cap.decode_ms) +
-                                       fmt(" \xC2\xB7 Frame display %.1f ms", cap.display_ms)
+                                       fmt(" \xC2\xB7 %.1f ms game to decoded. ", cap.decoded_ms) +
+                                       fmt("Steam Link expects the Frame to show it %.1f ms after that", cap.display_ms) +
+                                       fmt(" (%.1f ms game to photon).", cap.total_ms)
                                  : std::string();
         stats.push_back({"Bitrate", status.live ? fmt("%.0f", status.mbps) : dash, "Mbps",
                          status.live && status.width ? fmt("%.0f px", status.width) : "Pyrowave stream", false});
@@ -372,7 +376,7 @@ struct App::Impl {
                          status.gaze_calibrated == 1 ? "px" : "",
                          !status.live ? "eye tracking" : status.gaze_calibrated == 1 ? "calibration error" : "calibrating", false});
         if (status.live) {
-            chips.push_back({capture.valid ? fmt("%.1f ms total", capture.total_ms)
+            chips.push_back({capture.valid ? fmt("%.1f ms to decoded", capture.decoded_ms)
                                            : fmt("%.1f ms encode", status.wait_ms >= 0 ? std::max(0.0, status.encode_ms - status.wait_ms)
                                                                                          : status.encode_ms), 1});
             chips.push_back({fmt("%.0f Mbps", status.mbps), 2});

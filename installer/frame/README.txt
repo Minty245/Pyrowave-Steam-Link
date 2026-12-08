@@ -9,8 +9,9 @@ Everything goes to your home folder: ~/.local/lib/slp and ~/.local/share/vulkan/
 Nothing in the system or in SteamVR is changed. The layer decodes Pyrowave streams; HEVC streams stay on the
 hardware decoder as before.
 
-Full colour: ./install.sh --full-colour, reboot the Frame, then turn "Full colour" on in Pyrowave Link on
-the PC. ./install.sh --no-full-colour turns it off again (turn it off in the app first).
+Full colour: ./install.sh --full-colour, reboot the Frame, then turn it on on the PC: "Full colour" in Pyrowave
+Link, or a colour mode (4:2:2 / 4:4:4) in Steam Link Full Colour, which uses this same headset part for its HEVC
+full colour. ./install.sh --no-full-colour turns it off again (turn it off on the PC first).
 
 Uninstall:          ~/.local/lib/slp/uninstall.sh
 Switch off only:    touch ~/.local/lib/slp/DISABLED   (rm it to switch back on)

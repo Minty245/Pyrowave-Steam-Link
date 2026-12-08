@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.2.1 - unreleased
+
+Clearer wording; no change to streaming.
+
+- Pyrowave Link: the main latency figure is now **stream latency**, game to decoded picture, the same span Steam Link's
+  debug graph adds up. The old "total" (render to photon) included the Frame's wait to show the picture and read far
+  higher than the graph; it is still given in the line under the figures.
+- Frame package: install.sh and README.txt also name Steam Link Full Colour, which uses this headset part for its HEVC
+  full colour (Steam Link Full Colour 0.6.0 ships this package and installs it from its own app).
+
 ## 1.2.0 - 2026-12-04
 
 Headset support for Steam Link Full Colour 0.4.0's `mode=444f` (4:4:4 only where you look), and optional Steam Link
