@@ -9,7 +9,7 @@ Lower latency for HEVC full colour (Steam Link Full Colour); nothing else change
   with the shared picture; the compositor checks it just before using the picture (it is normally long done: Steam
   Link holds each frame about 18 ms before showing it). Steam Link counted the rebuild as decode time, which it plans
   its display schedule around. Measured in VRChat with 4:4:4 Foveated: the extra decode time from full colour went
-  from about 2 ms to about 0.9 ms, and full colour's total cost on the stream side from about 3.2 ms to about 2 ms.
+  from about 2 ms to about 1 ms, and full colour's total cost on the stream side from about 3.2 ms to about 2 ms.
   Off switch on the Frame: `touch ~/.local/lib/slp/FC_SYNC_REBUILD` (then restart SteamVR). If anything it needs is
   missing, it falls back to the old behaviour and says so in the log.
 
