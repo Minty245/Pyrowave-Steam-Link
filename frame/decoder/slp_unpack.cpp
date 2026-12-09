@@ -1,4 +1,4 @@
-// Steam Link Pyrowave Frame layer v7.26: HEVC full colour (Steam Link Full Colour). See slp_unpack.hpp, unpack.comp.
+// Steam Link Pyrowave Frame layer v7.26: HEVC full colour (RuBi, formerly Steam Link Full Colour). See slp_unpack.hpp, unpack.comp.
 // SPDX-License-Identifier: MIT
 //
 // Own small Vulkan device (no Pyrowave). Per decoder surface: a read-only import of vrlink's dma-buf with a YCbCr view

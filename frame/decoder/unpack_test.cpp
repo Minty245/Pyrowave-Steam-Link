@@ -1,5 +1,5 @@
 // Steam Link Pyrowave v7.26: HEVC full colour round trip on the host (lavapipe).
-// Packs an RGB picture exactly like Steam Link Full Colour's PC shaders (C++ copy of slfc.cpp's HLSL), quantises to
+// Packs an RGB picture exactly like RuBi's PC shaders (formerly Steam Link Full Colour) (C++ copy of rubi.cpp's HLSL), quantises to
 // 10 bits, runs the Frame's unpack.comp through slp::Unpacker and compares:
 //   - with the CPU reference of the same unpack (layout agreement PC <-> Frame, should be within quantisation),
 //   - RGB vs the source (what each mode buys), next to a plain 4:2:0 conversion (Steam Link's own filter).
@@ -69,7 +69,7 @@ static float luma_adjust(const float c[3], const float cc[2])
 	}
 	return 0.5f * (lo + hi);
 }
-// --- the PC's ps_y / ps_uv (slfc.cpp) ---
+// --- the PC's ps_y / ps_uv (rubi.cpp) ---
 static float ps_y(int x, int yp, int mode, int Hp, int E)
 {
 	(void)Hp;
@@ -103,7 +103,7 @@ static void ps_uv(int i, int j, int mode, int E, float out[2])
 		if (r < hh) C(i, 2 * r + 1, out);
 		return;
 	}
-	if (mode == 3) {   // tiled 4:4:4 (Full Colour 0.2+): copy of slfc.cpp's ps_uv
+	if (mode == 3) {   // tiled 4:4:4 (Full Colour 0.2+): copy of rubi.cpp's ps_uv
 		if (j >= H) return;
 		bool top = j < hh;
 		int jj = top ? j : j - hh;
@@ -113,7 +113,7 @@ static void ps_uv(int i, int j, int mode, int E, float out[2])
 		rgb(x + 32, y, c); cbcr(c, o); out[1] = o[1];
 		return;
 	}
-	if (mode == 4) {   // copy of slfc.cpp's ps_uv mode 4; wide views take Steam Link's 4:2:0 (mode 0 below)
+	if (mode == 4) {   // copy of rubi.cpp's ps_uv mode 4; wide views take Steam Link's 4:2:0 (mode 0 below)
 		int hw = W / 2, x = (i & ~31) * 2 + (i & 31), y;
 		if (j < 2 * W) {
 			int t = j / hw, jj = j - t * hw;

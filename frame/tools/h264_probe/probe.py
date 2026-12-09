@@ -4,7 +4,7 @@
 # The H.264 twin of ../hevc_probe/probe.py, for "full colour on an H.264 stream". It reuses
 # that probe's V4L2 code unchanged and only swaps the coded format (H264), the access-unit splitter and the clips:
 #   - 4:2:0 8-bit at 768x3072 and 960x3840: baseline (normal stream sizes);
-#   - 768x4096, 768x6144, 960x7680: a 4:2:2 / 4:4:4 picture packed below the normal one (as SLFC does for HEVC);
+#   - 768x4096, 768x6144, 960x7680: a 4:2:2 / 4:4:4 picture packed below the normal one (as RuBi does for HEVC);
 #   - 1152x3072, 1536x3072, 1920x3840: the same packed beside it instead (the PC's NVENC H.264 encoder stops at
 #     4096 pixels in either direction, so tall packing can't be encoded there; side by side can);
 #   - 4:2:0 10-bit (High 10), native 4:2:2 and 4:4:4 (High 4:2:2 / High 4:4:4 Predictive): for information.

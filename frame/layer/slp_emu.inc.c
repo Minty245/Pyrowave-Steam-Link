@@ -665,7 +665,7 @@ static int fc_wait_target_locked(uint64_t ino, int *ci_out, int *known_out, doub
 }
 
 
-// ---- v7.26 HEVC full colour (Steam Link Full Colour) ----
+// ---- v7.26 HEVC full colour (RuBi, formerly Steam Link Full Colour) ----
 // A stock (non-SLPW) HEVC session stays on the hardware decoder, but is watched while full colour is armed: every
 // OUTPUT frame is scanned for the PC's marker (SEI user data "SLFC-packed-v1.1" + layout). vrlink's decoder surfaces
 // (exported to vrcompositor) are imported read-only into our unpacker, each with a shared 10-bit RGBA image, while a
@@ -865,7 +865,7 @@ static void pk_ioctl(int fd, unsigned long req, void *arg, int pre, int ret)
                 slog("HEVC FULL COLOUR: stream buffer %u (offset 0x%llx) is not readable by the layer: no marker can be seen",
                      b->index, (unsigned long long)off);
             if (readable && g_pk.cur.mode < 0 && ++unmarked == 90)
-                slog("HEVC FULL COLOUR: 90 readable frames without a marker: is Steam Link Full Colour on the PC?");
+                slog("HEVC FULL COLOUR: 90 readable frames without a marker: is RuBi (Steam Link Full Colour) on the PC?");
             for (int k = 0; k < EMU_NBUF; ++k)
                 if (g_pk.maps[k].addr && g_pk.maps[k].off == off) {
                     size_t n = b->m.planes[0].bytesused;

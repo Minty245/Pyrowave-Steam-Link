@@ -1,5 +1,5 @@
 // vrlink_patch.h - optional patches to Steam Link's own pacing in driver_vrlink.dll (vrserver process).
-// Shared by Steam Link Pyrowave (pc/encoder) and Steam Link Full Colour (pc/driver); keep the two copies identical.
+// Shared by Steam Link Pyrowave (pc/encoder) and RuBi (pc/driver); keep the two copies identical.
 //
 // Both are off by default and switched live from settings. Each site is found by a byte pattern in the loaded
 // driver_vrlink.dll, never by a fixed address, and is written only when it holds exactly Steam Link's original

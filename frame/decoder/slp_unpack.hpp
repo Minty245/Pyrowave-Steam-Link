@@ -1,4 +1,4 @@
-// Steam Link Pyrowave Frame layer v7.26: HEVC full colour (Steam Link Full Colour) - rebuilds the full-colour picture
+// Steam Link Pyrowave Frame layer v7.26: HEVC full colour (RuBi, formerly Steam Link Full Colour) - rebuilds the full-colour picture
 // from a packed 4:2:0 HEVC picture the hardware decoded into vrlink's surface (see unpack.comp for the layouts).
 // SPDX-License-Identifier: MIT
 #pragma once

@@ -1,7 +1,7 @@
 #version 450
-// Steam Link Pyrowave Frame layer v7.26: HEVC full colour (Steam Link Full Colour). The hardware decodes a packed
+// Steam Link Pyrowave Frame layer v7.26: HEVC full colour (RuBi, formerly Steam Link Full Colour). The hardware decodes a packed
 // 4:2:0 picture (W x Hp) into vrlink's surface; this rebuilds the full-colour W x H picture into the shared 10-bit
-// image vrcompositor samples (R = Cr, G = Y, B = Cb), black below. Layouts (Steam Link Full Colour, pc/driver/slfc.cpp):
+// image vrcompositor samples (R = Cr, G = Y, B = Cb), black below. Layouts (RuBi, formerly Steam Link Full Colour: pc/driver/rubi.cpp):
 //   mode 1, 4:2:2 (Hp = H + E): luma top = Y. Chroma planes top = the even rows of the 4:2:2 chroma. The odd rows
 //     O = [Cb odd | Cr odd] (W x H/2): O rows 0..E-1 in the luma strip (rows H..), the rest in the chroma planes from
 //     chroma row H/2. Chroma sample i sits between pixels 2i and 2i+1; a pixel's chroma is linear between the two

@@ -5,7 +5,7 @@ probe's V4L2 code (imported unchanged) and checks whether the Frame's decoder ta
 decoded brightness with the PC's own decode:
 
 - 4:2:0 8-bit 768x3072 and 960x3840: baseline;
-- 768x4096, 768x6144, 960x7680: a colour picture packed below the normal one (as SLFC does for HEVC);
+- 768x4096, 768x6144, 960x7680: a colour picture packed below the normal one (as RuBi does for HEVC);
 - 1152x3072, 1536x3072, 1920x3840: packed beside it (the PC's NVENC H.264 encoder stops at 4096 in either direction);
 - 4:2:0 10-bit (High 10), native 4:2:2 and 4:4:4: for information.
 

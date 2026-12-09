@@ -4,7 +4,7 @@
 #
 #   ./install.sh                 install / update
 #   ./install.sh --full-colour   also enable full colour (4:4:4, 10-bit into the compositor); then turn it on on the
-#                                PC: "Full colour" in Pyrowave Link, or a colour mode in Steam Link Full Colour
+#                                PC: "Full colour" in Pyrowave Link, or a colour mode in RuBi
 #   ./install.sh --no-full-colour   install / update and turn full colour off
 #   --reboot / --no-reboot       reboot the Frame afterwards without asking / don't (default: ask)
 #
@@ -65,7 +65,7 @@ echo "$VERSION" > "$LIBDIR/VERSION"
 touch "$LIBDIR/AUTO"                     # Pyrowave streams are decoded by Pyrowave, HEVC streams stay stock
 rm -f "$LIBDIR/RGBA_COMPRESSED"          # v7.21 opt-in file; compressed images are the default now
 case "$FC" in
-  on)  touch "$LIBDIR/FULLCOLOUR"; echo "full colour: on (on the PC: \"Full colour\" in Pyrowave Link, or a colour mode in Steam Link Full Colour)" ;;
+  on)  touch "$LIBDIR/FULLCOLOUR"; echo "full colour: on (on the PC: \"Full colour\" in Pyrowave Link, or a colour mode in RuBi)" ;;
   off) rm -f "$LIBDIR/FULLCOLOUR" /tmp/slp_fullcolour; echo "full colour: off" ;;
   *)   [ -e "$LIBDIR/FULLCOLOUR" ] && echo "full colour: on (unchanged)" || echo "full colour: off (./install.sh --full-colour turns it on)" ;;
 esac
