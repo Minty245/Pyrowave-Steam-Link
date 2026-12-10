@@ -1,12 +1,10 @@
-# Builds the PC and Frame packages on every push and pull request (downloadable from the run's Artifacts).
+# Builds the PC and Frame packages when started by hand (Actions > Build > Run workflow; downloadable from the run's Artifacts for 7 days).
 # Publishing a GitHub release builds that release's tag and attaches the packages to it, named after the tag
 # (v1.2.0 -> SteamLinkPyrowave-PC-1.2.0.zip, SteamLinkPyrowave-Frame-1.2.0.tar.gz).
 name: Build
 
 on:
-  push:
-  pull_request:
-  workflow_dispatch:
+  workflow_dispatch:   # by hand only: builds on every push used up the Actions storage
   release:
     types: [published]
 
@@ -50,7 +48,9 @@ jobs:
         run: PYROWAVE_SRC=~/deps/pyrowave RMLUI_PREFIX=~/deps/win OPENVR_DIR=~/deps/openvr scripts/build-release.sh
 
       - uses: actions/upload-artifact@v4
+        if: github.event_name != 'release'   # a release has its files attached instead
         with:
+          retention-days: 7
           name: SteamLinkPyrowave-${{ env.VERSION }}
           path: dist/*
 
