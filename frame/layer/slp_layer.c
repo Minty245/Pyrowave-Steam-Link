@@ -490,6 +490,8 @@ static void dump_epoll_regs(const char *why);
 static void log_fd_flags(int fd, const char *why);
 static int g_own_fd;            // v7.20, below
 static void own_unmap(void);
+static const char *parse_num(const char *p, int base, unsigned long long *out);
+#include "slp_av1.inc.c"
 
 static int hook_ioctl(int fd, unsigned long req, ...)
 {
@@ -505,26 +507,36 @@ static int hook_ioctl(int fd, unsigned long req, ...)
         errno = err;
         return ret;
     }
-    if (emu_is_cand(fd)) {
-        if (req == VIDIOC_QBUF && emu_cand_qbuf_is_slpw(arg) && emu_takeover(fd) == 0) {
+    if (req == VIDIOC_QBUF && emu_is_cand(fd)) {
+        // The first frame decides who decodes this session. One thread at a time: vrlink can queue two frames together,
+        // and the second must not reach the decoder while the first is still changing it.
+        pthread_mutex_lock(&g_av1_mu);
+        struct v4l2_buffer *b = arg;
+        if (!emu_is_cand(fd)) {}                                             // the other thread decided meanwhile
+        else if (emu_cand_qbuf_is_slpw(arg) && emu_takeover(fd) == 0) {}     // Pyrowave takes the decoder
+        else if (av1_take(fd, arg)) emu_cand_set(-1);                        // AV1 test: the hardware, set up for AV1
+        else if (b && b->type == V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE) {
+            slog("EMU: first frame on decoder fd %d is not SLPW -> stock hardware decode for this session", fd);
+            // v7.26/v7.27: full-colour HEVC reads the stream through vrlink's OUTPUT mappings, or, when the session was
+            // adopted (vrlink mapped them before the layer loaded), through the layer's own, kept until vrlink
+            // reallocates the buffers. v7.20: otherwise ours go now (they would keep the hardware's buffers busy).
+            pk_watch_start(fd);
+            if (fd == g_own_fd && !pk_is_fd(fd)) own_unmap();
+            emu_cand_set(-1);
+        }
+        pthread_mutex_unlock(&g_av1_mu);
+        if (emu_is_fd(fd)) {
             ret = emu_ioctl(fd, req, arg);   // the first frame goes to Pyrowave, not the hardware
             err = errno;
             trace_ioctl(fd, req, arg, ret, err);
             errno = err;
             return ret;
         }
-        if (req == VIDIOC_QBUF) {
-            struct v4l2_buffer *b = arg;
-            if (b && b->type == V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE) {
-                slog("EMU: first frame on decoder fd %d is not SLPW -> stock hardware decode for this session", fd);
-                g_cand.fd = -1;
-                // v7.26/v7.27: full-colour HEVC reads the stream through vrlink's OUTPUT mappings, or, when the session was
-                // adopted (vrlink mapped them before the layer loaded), through the layer's own, kept until vrlink
-                // reallocates the buffers. v7.20: otherwise ours go now (they would keep the hardware's buffers busy).
-                pk_watch_start(fd);
-                if (fd == g_own_fd && !pk_is_fd(fd)) own_unmap();
-            }
-        }
+    }
+    if (fd == g_av1_fd && req == VIDIOC_S_FMT && arg && ((struct v4l2_format *)arg)->type == V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE) {
+        slog("AV1: vrlink sets decoder fd %d up again (it ran %s): watching its next first frame", fd,
+             g_av1_fourcc == V4L2_PIX_FMT_AV1 ? "AV1" : "HEVC");
+        emu_cand_reset(fd);
     }
     if (pk_is_fd(fd) && fd == g_own_fd && req == VIDIOC_REQBUFS && arg &&
         ((struct v4l2_requestbuffers *)arg)->type == V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE)
@@ -781,6 +793,7 @@ static int hook_close(int fd)
     if (fd == g_own_fd) own_unmap();
     if (pk_is_fd(fd)) pk_watch_stop(fd);   // v7.26
     if (emu_is_cand(fd)) g_cand.fd = -1;
+    if (fd == g_av1_fd) g_av1_fd = -1;
     if (tracked(fd)) { slog("close(%d) [video]", fd); untrack(fd); }
     return real_close(fd);
 }

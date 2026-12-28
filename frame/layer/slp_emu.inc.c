@@ -221,7 +221,8 @@ static struct {
     int epfd;
     uint64_t epdata;
 } g_cand = {.fd = -1, .epfd = -1};
-static int emu_is_cand(int fd) { return fd >= 0 && fd == g_cand.fd; }
+static int emu_is_cand(int fd) { return fd >= 0 && fd == __atomic_load_n(&g_cand.fd, __ATOMIC_ACQUIRE); }
+static void emu_cand_set(int fd) { __atomic_store_n(&g_cand.fd, fd, __ATOMIC_RELEASE); }
 static int emu_is_fd(int fd) { return fd >= 0 && fd == g_emu.fd; }
 
 // Caller holds g_emu.mu.
