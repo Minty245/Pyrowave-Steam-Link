@@ -1,18 +1,19 @@
 // Host test of the AV1 decoder switch. The pretend driver behaves like iris where it matters: every open() is its own
 // session, the codec is fixed when a session's first buffers are made, S_FMT is refused while buffers exist, each session
-// has its own memory. gcc -O1 -g -std=gnu11 -I$VK_INC av1_test.c -o av1_test -ldl -lpthread
+// has its own memory, and mappings show offset 0 in /proc/self/maps (vb2_mmap clears vm_pgoff). gcc -O1 -g -std=gnu11 -I$VK_INC av1_test.c -o av1_test -ldl -lpthread
 #include "slp_layer.c"
 #include <sys/mman.h>
 #define LEN 8847360u
 #define NB 16
-typedef struct { ino_t ino; uint32_t fmt, chip; int streaming, count, sub, q, qok, wrong, ctrl; uint64_t base; } sess;
+typedef struct { int bfd[16]; ino_t ino; uint32_t fmt, chip; int streaming, count, sub, q, qok, wrong, ctrl; uint64_t base; } sess;
 static sess S[32]; static int nS, no_av1, fail_map, opens, ep_real; static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
 static sess *of(int fd) { struct stat st; if (fstat(fd, &st) != 0) return NULL; for (int i = 0; i < nS; ++i) if (S[i].ino == st.st_ino) return &S[i]; return NULL; }
+static int bufs; // one memory file per buffer, so that each maps from offset 0
 static int stub_open(const char *p, int fl, ...)
 {
     if (strcmp(p, "/dev/video22")) { errno = ENOENT; return -1; }
-    int fd = memfd_create("dec", (fl & O_CLOEXEC) ? MFD_CLOEXEC : 0); if (ftruncate(fd, 0x40000000ll) != 0) return -1;
-    struct stat st; fstat(fd, &st); sess *s = &S[nS]; memset(s, 0, sizeof(*s)); s->ino = st.st_ino; s->fmt = V4L2_PIX_FMT_H264; s->ctrl = 5; s->base = (uint64_t)(nS % 3) * 0x100000; nS++; opens++;
+    int fd = memfd_create("session", (fl & O_CLOEXEC) ? MFD_CLOEXEC : 0); (void)bufs;
+    struct stat st; fstat(fd, &st); sess *s = &S[nS]; memset(s, 0, sizeof(*s)); s->ino = st.st_ino; s->fmt = V4L2_PIX_FMT_H264; s->ctrl = 5; s->base = (uint64_t)(nS % 3) * 0x100000; for (int i = 0; i < 16; ++i) { s->bfd[i] = memfd_create("dec", MFD_CLOEXEC); if (ftruncate(s->bfd[i], (LEN + 4095) & ~4095u) != 0) return -1; } nS++; opens++;
     if (fl & O_NONBLOCK) fcntl(fd, F_SETFL, O_NONBLOCK); return fd;
 }
 static uint64_t off_of(sess *s, int i) { return s->base + (uint64_t)i * ((LEN + 4095) & ~4095u); }
@@ -34,12 +35,12 @@ static int stub_ioctl(int fd, unsigned long req, ...)
     if (req == VIDIOC_G_CTRL) { ((struct v4l2_control *)arg)->value = s->ctrl; return 0; }
     if (req == VIDIOC_S_CTRL) { s->ctrl = ((struct v4l2_control *)arg)->value; return 0; }
     if (req == VIDIOC_QBUF) { struct v4l2_buffer *b = arg; uint8_t h[4096];     // what the chip would read
-        if (!s->streaming || pread(fd, h, sizeof(h), (off_t)off_of(s, (int)b->index)) != sizeof(h)) return -1;
+        if (!s->streaming || pread(s->bfd[b->index], h, sizeof(h), 0) != sizeof(h)) return -1;
         int ok = 1; for (int i = 16; i < 4096; ++i) ok &= h[i] == (uint8_t)(b->index * 7 + 1);
         pthread_mutex_lock(&mu); s->q++; s->qok += ok; s->wrong += data_codec(h) != s->chip; pthread_mutex_unlock(&mu); return 0; }
     errno = ENOTTY; return -1;
 }
-static void *stub_mmap(void *a, size_t n, int pr, int fl, int fd, off_t o) { if (fail_map && (fl & MAP_FIXED) && --fail_map == 0) { errno = ENOMEM; return MAP_FAILED; } return mmap(a, n, pr, fl, fd, o); }
+static void *stub_mmap(void *a, size_t n, int pr, int fl, int fd, off_t o) { if (fail_map && (fl & MAP_FIXED) && --fail_map == 0) { errno = ENOMEM; return MAP_FAILED; } sess *s = of(fd); if (!s) return mmap(a, n, pr, fl, fd, o); for (int i = 0; i < s->count; ++i) if (off_of(s, i) == (uint64_t)o) return mmap(a, n, pr, fl, s->bfd[i], 0); errno = EINVAL; return MAP_FAILED; }
 static int ep_del, ep_add; static uint64_t ep_data;
 static int stub_epoll(int e, int op, int fd, struct epoll_event *ev) { (void)e; (void)fd; if (op == EPOLL_CTL_DEL) ep_del++; else { ep_add++; ep_data = ev->data.u64; } return 0; }
 static int fails;
@@ -56,11 +57,11 @@ static void setup(int hooked)     // what vrlink does
     struct v4l2_control c = {0x990001, 9}; io(F, VIDIOC_S_CTRL, &c);
     struct v4l2_requestbuffers r; memset(&r, 0, sizeof(r)); r.type = t; r.count = NB; io(F, VIDIOC_REQBUFS, &r);
     for (int i = 0; i < NB; ++i) { struct v4l2_plane pl[1] = {{0}}; struct v4l2_buffer b; memset(&b, 0, sizeof(b)); b.type = t; b.index = (uint32_t)i; b.m.planes = pl; b.length = 1; io(F, VIDIOC_QUERYBUF, &b);
-        vm[i] = (hooked ? hook_mmap : mmap)(NULL, LEN, PROT_READ | PROT_WRITE, MAP_SHARED, F, pl[0].m.mem_offset); }
+        vm[i] = (hooked ? hook_mmap : stub_mmap)(NULL, LEN, PROT_READ | PROT_WRITE, MAP_SHARED, F, pl[0].m.mem_offset); }
     io(F, VIDIOC_STREAMON, &t);
 }
 static void teardown(void) { uint32_t t = V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE; hook_ioctl(F, VIDIOC_STREAMOFF, &t); for (int i = 0; i < NB; ++i) hook_munmap(vm[i], LEN); struct v4l2_requestbuffers r; memset(&r, 0, sizeof(r)); r.type = t; hook_ioctl(F, VIDIOC_REQBUFS, &r); }
-static int leaks(void) { int n = 0; char p[64], t[128]; for (int i = 3; i < 200; ++i) { snprintf(p, sizeof(p), "/proc/self/fd/%d", i); ssize_t k = readlink(p, t, 127); if (k > 0) { t[k] = 0; n += strstr(t, "memfd:dec") != NULL; } } return n; }
+static int leaks(void) { int n = 0; char p[64], t[128]; for (int i = 3; i < 200; ++i) { snprintf(p, sizeof(p), "/proc/self/fd/%d", i); ssize_t k = readlink(p, t, 127); if (k > 0) { t[k] = 0; n += strstr(t, "memfd:session") != NULL; } } return n; }
 static void fill(int av1) { for (int i = 0; i < NB; ++i) frame(i, av1); }
 int main(void)
 {
@@ -80,8 +81,9 @@ int main(void)
     printf("3. plain HEVC stream\n"); int o = opens; F = hook_open("/dev/video22", O_RDWR | O_NONBLOCK); setup(1); fill(0); queue(1); s = of(F); CHECK(opens == o + 1 && s->qok == 1 && !s->wrong && g_cand.fd == -1, "left alone"); teardown(); hook_close(F);
     printf("4. decoder without AV1\n"); no_av1 = 1; F = hook_open("/dev/video22", O_RDWR | O_NONBLOCK); setup(1); fill(1); queue(2); s = of(F); CHECK(s->chip == V4L2_PIX_FMT_HEVC && s->streaming && s->qok == 1 && leaks() == 1, "vrlink's session untouched, no crash"); no_av1 = 0; teardown(); hook_close(F);
     printf("5. moving the 7th buffer fails\n"); fail_map = 7; F = hook_open("/dev/video22", O_RDWR | O_NONBLOCK); setup(1); fill(1); queue(2); s = of(F); CHECK(s->chip == V4L2_PIX_FMT_HEVC && s->qok == 1 && leaks() == 1, "all buffers moved back"); for (int i = 3; i < 10; ++i) { frame(i, 0); queue(i); } CHECK(s->qok == 8, "and still in use by vrlink"); teardown(); hook_close(F);
-    printf("6. decoder opened before the layer was loaded\n"); F = stub_open("/dev/video22", O_RDWR | O_NONBLOCK); setup(0); track(F, "/dev/video22"); emu_adopt_existing(F); fill(1); queue(1); queue(6); s = of(F);
-    CHECK(s->chip == V4L2_PIX_FMT_AV1 && s->qok == 2 && !s->wrong && g_own_fd == -1 && leaks() == 1, "switched through /proc/self/maps");
+    printf("6. decoder opened before the layer was loaded\n"); F = stub_open("/dev/video22", O_RDWR | O_NONBLOCK); setup(0); track(F, "/dev/video22"); emu_adopt_existing(F); fill(1); queue(1); for (int i = 0; i < NB; ++i) { frame(i, 1); queue(i); } s = of(F);
+    CHECK(s->chip == V4L2_PIX_FMT_AV1 && s->qok == 17 && !s->wrong && g_own_fd == -1 && leaks() == 1, "switched; %d of 17 frames right, all 16 buffers used", s->qok);
+    pthread_create(&p1, 0, thr, (void *)3); pthread_create(&p2, 0, thr, (void *)4); pthread_join(p1, &r1); pthread_join(p2, &r2); CHECK(s->qok == 19 && !s->wrong, "two frames in flight"); teardown(); hook_close(F);
     printf("7. finding a real epoll entry\n"); int ep = epoll_create1(0), ev = eventfd(0, 0); struct epoll_event e = {.events = EPOLLIN | EPOLLPRI, .data.u64 = 0x2f}, g; memset(&g, 0, sizeof(g)); epoll_ctl(ep, EPOLL_CTL_ADD, ev, &e); int fe = av1_find_epoll(ev, &g);
     CHECK(fe == ep && g.data.u64 == 0x2f && (g.events & (EPOLLIN | EPOLLPRI)) == (EPOLLIN | EPOLLPRI), "epoll %d, events 0x%x, data 0x%llx", fe, g.events, (unsigned long long)g.data.u64);
     unlink("/tmp/slp_decode"); printf("RESULT: %s\n", fails ? "FAIL" : "PASS"); return fails;

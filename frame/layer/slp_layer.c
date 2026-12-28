@@ -769,7 +769,7 @@ static void emu_adopt_existing(int fd)
         if (real_ioctl(fd, VIDIOC_QUERYBUF, &b) != 0) break;
         n++;
         g_cand.out_off[i] = pl[0].m.mem_offset;
-        void *p = mmap(NULL, pl[0].length, PROT_READ | PROT_WRITE, MAP_SHARED, fd, (off_t)pl[0].m.mem_offset);
+        void *p = (real_mmap ? real_mmap : mmap)(NULL, pl[0].length, PROT_READ | PROT_WRITE, MAP_SHARED, fd, (off_t)pl[0].m.mem_offset);
         if (p != MAP_FAILED) {
             g_own_map[i] = p;
             g_own_len[i] = pl[0].length;
@@ -905,7 +905,7 @@ static void install_hooks(void)
     open_log();
     char exe[256] = {0};
     if (readlink("/proc/self/exe", exe, sizeof(exe) - 1) < 0) exe[0] = 0;
-    slog("slp layer v7.37 loaded into pid %d (%s), mode %d; decoder stand-in %s", (int)getpid(), exe, g_active,
+    slog("slp layer v7.38 (AV1 test 3) loaded into pid %d (%s), mode %d; decoder stand-in %s", (int)getpid(), exe, g_active,
          emu_armed() ? "ARMED (auto-detect: Pyrowave streams decoded by Pyrowave, HEVC streams by the hardware)" : "not armed (observe-only)");
     if (g_active != 1) {
         slog("compositor mode: %s%s, no GOT patching", g_cfc ? "FULL COLOUR (shared-image swap of the stream views)" : "",

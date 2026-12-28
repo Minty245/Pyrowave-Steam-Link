@@ -24,8 +24,12 @@ static int av1_index(uint64_t off)
     return -1;
 }
 
-// vrlink's mappings of the stream buffers: the ones seen as they were made, or, when that was before the layer was loaded,
-// from /proc/self/maps
+// vrlink's mappings of the stream buffers. Seen as they were made: the hook knows which is which. Made before the layer was
+// loaded (adopted): /proc/self/maps lists them, but always with offset 0 (vb2_mmap clears vm_pgoff), so it can't tell which
+// buffer is which. The layer's own mappings can: a tag written through ours into the unused end of each buffer shows up
+// in vrlink's mapping of the same buffer. Our own must still be there (before own_unmap).
+static void *g_own_map[EMU_NBUF];
+static size_t g_own_len[EMU_NBUF];
 static int av1_find_maps(av1_map *m, int max, int adopted)
 {
     int n = 0;
@@ -37,22 +41,35 @@ static int av1_find_maps(av1_map *m, int max, int adopted)
         }
         return n;
     }
+#define AV1_TAG(i) (0x53315641a5c30000ull + (uint64_t)(i))
+#define AV1_TAG_AT(p, len) ((volatile uint64_t *)((uint8_t *)(p) + (((len) & ~(size_t)4095) - 64)))
+    for (uint32_t i = 0; i < g_cand.out_count && i < EMU_NBUF; ++i)
+        if (g_own_map[i] && g_own_len[i] >= 8192) *AV1_TAG_AT(g_own_map[i], g_own_len[i]) = AV1_TAG(i);
+    __sync_synchronize();
     FILE *f = fopen("/proc/self/maps", "r");
     if (!f) return 0;
     char line[512];
     while (n < max && fgets(line, sizeof(line), f)) {
-        unsigned long long a = 0, b = 0, off = 0;
+        unsigned long long a = 0, b = 0;
         const char *p = parse_num(line, 16, &a);
         if (!p || *p != '-' || !(p = parse_num(p + 1, 16, &b)) || p[0] != ' ') continue;
         const char *perm = p + 1;
-        if (strlen(perm) < 6 || perm[1] != 'w' || perm[3] != 's' || !parse_num(perm + 5, 16, &off)) continue;
+        if (strlen(perm) < 6 || perm[0] != 'r' || perm[1] != 'w' || perm[3] != 's') continue;
         const char *path = strchr(line, '/');
         const size_t want = strlen(g_av1_mapname ? g_av1_mapname : g_decoder_path);
         if (!path || strncmp(path, g_av1_mapname ? g_av1_mapname : g_decoder_path, want) || (path[want] != '\n' && path[want] != ' ')) continue;
-        const int i = av1_index(off);
-        if (i < 0) continue;
-        m[n].addr = (uint8_t *)(uintptr_t)a; m[n].len = (size_t)(b - a); m[n].idx = i;
-        n++;
+        uint8_t *addr = (uint8_t *)(uintptr_t)a;
+        const size_t len = (size_t)(b - a);
+        int ours = 0;
+        for (int i = 0; i < EMU_NBUF; ++i) ours |= (void *)addr == g_own_map[i];
+        if (ours || len < 8192) continue;
+        for (uint32_t i = 0; i < g_cand.out_count && i < EMU_NBUF; ++i) {
+            if (!g_own_map[i] || ((g_own_len[i] + 4095) & ~(size_t)4095) != len) continue;
+            if (*AV1_TAG_AT(addr, g_own_len[i]) != AV1_TAG(i)) continue;
+            m[n].addr = addr; m[n].len = len; m[n].idx = (int)i;
+            n++;
+            break;
+        }
     }
     fclose(f);
     return n;
@@ -140,10 +157,17 @@ static int av1_swap(int fd, uint32_t fourcc, const struct v4l2_buffer *cur, uint
     uint32_t type = V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE;
     uint64_t off[EMU_NBUF];
     const int adopted = fd == g_own_fd;
-    if (adopted) own_unmap();                            // our own extra mappings; vrlink's are found below
     av1_map m[64];
     const int nm = av1_find_maps(m, 64, adopted);
+    if (adopted) own_unmap();                            // our own extra mappings
     if (!nm || !count || count > EMU_NBUF) { snprintf(err, en, "stream buffers not found (%d mappings, %u buffers)", nm, count); return -1; }
+    uint32_t seen = 0;                                   // every buffer exactly once, or hands off
+    int twice = 0;
+    for (int k = 0; k < nm; ++k) { twice |= (seen >> m[k].idx) & 1; seen |= 1u << m[k].idx; }
+    if (twice || seen != (count >= 32 ? ~0u : (1u << count) - 1)) {
+        snprintf(err, en, "stream buffers unclear (%d mappings for %u buffers, mask 0x%x%s)", nm, count, seen, twice ? ", some twice" : "");
+        return -1;
+    }
 
     const int fl = real_fcntl(fd, F_GETFL), fdfl = real_fcntl(fd, F_GETFD);
     const int nfd = real_open(g_decoder_path, (fl < 0 ? O_RDWR : (fl & (O_ACCMODE | O_NONBLOCK))) | O_CLOEXEC);
@@ -226,6 +250,16 @@ static int av1_swap(int fd, uint32_t fourcc, const struct v4l2_buffer *cur, uint
         if (i >= 0) g_cand.maps[k].off = off[i];
     }
     memcpy(g_cand.out_off, off, sizeof(off[0]) * count);
+    int unmapped = 0;                                    // the driver's own view: each buffer mapped by someone
+    for (uint32_t i = 0; i < count; ++i) {
+        struct v4l2_buffer b;
+        struct v4l2_plane pl[VIDEO_MAX_PLANES];
+        memset(&b, 0, sizeof(b));
+        memset(pl, 0, sizeof(pl));
+        b.type = type; b.memory = V4L2_MEMORY_MMAP; b.index = i; b.m.planes = pl; b.length = VIDEO_MAX_PLANES;
+        if (real_ioctl(fd, VIDIOC_QUERYBUF, &b) == 0 && !(b.flags & V4L2_BUF_FLAG_MAPPED)) unmapped++;
+    }
+    if (unmapped) slog("AV1: WARNING: the driver says %d of %u stream buffers are not mapped", unmapped, count);
     slog("AV1: new session: %ux%u, %u stream buffers, %d mapping(s) moved, %d control(s) repeated, epoll %d (events 0x%x)%s",
          f.fmt.pix_mp.width, f.fmt.pix_mp.height, count, nm, nc, ep, ev.events, adopted ? ", adopted" : "");
     return 0;
