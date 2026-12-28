@@ -696,7 +696,39 @@ static pthread_cond_t g_pk_cv = PTHREAD_COND_INITIALIZER;      // pending import
 static int pk_is_fd(int fd) { return fd >= 0 && fd == g_pk.fd; }
 static int pk_active(void) { return g_pk.fd >= 0 && g_pk.u != NULL; }
 
+static int g_av1_fd;            // v7.38, slp_av1.inc.c
+static uint32_t g_av1_fourcc;
+
 static const uint8_t k_pk_uuid[16] = {'S', 'L', 'F', 'C', '-', 'p', 'a', 'c', 'k', 'e', 'd', '-', 'v', '1', '.', '1'};
+
+// The marker's 12 bytes after the UUID. 1 = makes sense.
+static int pk_layout(const uint8_t d[12], pk_layout_l *out)
+{
+    uint16_t v[5];
+    memcpy(v, d + 2, 10);
+    pk_layout_l l = {d[0], v[0], v[1], v[2], v[3]};
+    if (l.mode > 4 || l.w < 64 || l.h < 64 || l.hp < l.h || l.hp > 8192 || l.e != l.hp - l.h || (l.w & 1) || (l.h & 1))
+        return 0;
+    // v7.34: mode 4 (4:4:4 in the gaze insets) only for four stacked square views, 64-aligned, 1.5x tall
+    if (l.mode == 4 && (l.h != 4 * l.w || (l.w & 63) || l.hp != l.h + l.h / 2)) return 0;
+    *out = l;
+    return 1;
+}
+
+// v7.38, AV1: RuBi puts the same marker behind the picture, as a metadata unit of a private type (32 bytes: 2a 1e 1f, UUID,
+// 12 bytes, 80; no emulation prevention in AV1). *cut = where it starts: the decoder doesn't need to see it.
+static int pk_parse_av1_tail(const uint8_t *p, size_t n, pk_layout_l *out, size_t *cut)
+{
+    for (size_t i = n >= 32 ? n - 32 : 0, k = 0; n >= 32 && k <= 64; ++k, --i) {   // normally at the very end
+        if (p[i] == 0x2a && p[i + 1] == 30 && p[i + 2] == 31 && memcmp(p + i + 3, k_pk_uuid, 16) == 0 && p[i + 31] == 0x80) {
+            if (!pk_layout(p + i + 19, out)) return 0;
+            *cut = i;
+            return 1;
+        }
+        if (!i) break;
+    }
+    return 0;
+}
 
 // The marker in an HEVC access unit (SEI payload after the UUID; emulation prevention bytes removed). 1 = found.
 static int pk_parse_marker(const uint8_t *p, size_t n, pk_layout_l *out)
@@ -714,15 +746,7 @@ static int pk_parse_marker(const uint8_t *p, size_t n, pk_layout_l *out)
             d[k++] = c;
         }
         if (k < sizeof(d)) return 0;
-        uint16_t v[5];
-        memcpy(v, d + 2, 10);
-        pk_layout_l l = {d[0], v[0], v[1], v[2], v[3]};
-        if (l.mode > 4 || l.w < 64 || l.h < 64 || l.hp < l.h || l.hp > 8192 || l.e != l.hp - l.h || (l.w & 1) || (l.h & 1))
-            return 0;
-        // v7.34: mode 4 (4:4:4 in the gaze insets) only for four stacked square views, 64-aligned, 1.5x tall
-        if (l.mode == 4 && (l.h != 4 * l.w || (l.w & 63) || l.hp != l.h + l.h / 2)) return 0;
-        *out = l;
-        return 1;
+        return pk_layout(d, out);
     }
     return 0;
 }
@@ -852,7 +876,6 @@ static void pk_note_munmap(void *addr)
 // Called for every ioctl on the watched fd: before (pre = 1) and after (pre = 0, with its result).
 static void pk_ioctl(int fd, unsigned long req, void *arg, int pre, int ret)
 {
-    (void)fd;
     if (!arg) return;
     if (pre && req == VIDIOC_QBUF) {
         struct v4l2_buffer *b = arg;
@@ -872,15 +895,21 @@ static void pk_ioctl(int fd, unsigned long req, void *arg, int pre, int ret)
                     size_t n = b->m.planes[0].bytesused;
                     if (n > g_pk.maps[k].len) n = g_pk.maps[k].len;
                     pk_layout_l l;
-                    int had = g_pk.cur.mode >= 0;
-                    if (pk_parse_marker(g_pk.maps[k].addr + b->m.planes[0].data_offset, n, &l)) {
+                    int had = g_pk.cur.mode >= 0, found;
+                    const uint8_t *data = g_pk.maps[k].addr + b->m.planes[0].data_offset;
+                    if (fd == g_av1_fd && g_av1_fourcc == v4l2_fourcc('A', 'V', '0', '1')) {
+                        size_t cut = 0;
+                        found = pk_parse_av1_tail(data, n, &l, &cut);
+                        if (found && cut) b->m.planes[0].bytesused = b->m.planes[0].data_offset + (uint32_t)cut;
+                    } else found = pk_parse_marker(data, n, &l);
+                    if (found) {
                         if (!had || memcmp(&l, &g_pk.cur, sizeof(l)) != 0)
                             slog("HEVC FULL COLOUR: stream is packed %s: %dx%d in a %dx%d picture", l.mode == 4 ? "4:4:4 in the gaze insets, 4:2:0 in the wide views" : l.mode == 3 ? "4:4:4"
                                  : l.mode == 2 ? "4:4:4 (split halves, Full Colour 0.1.x)"
                                  : l.mode == 1 ? "4:2:2" : "4:2:0 (PC fallback)", l.w, l.h, l.w, l.hp);
                         g_pk.cur = l;
                     } else {
-                        if (had) slog("HEVC FULL COLOUR: no marker any more: stock HEVC");
+                        if (had) slog("HEVC FULL COLOUR: no marker any more: plain 4:2:0 stream");
                         g_pk.cur.mode = -1;
                     }
                     break;

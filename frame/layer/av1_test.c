@@ -18,6 +18,7 @@ static int stub_open(const char *p, int fl, ...)
 }
 static uint64_t off_of(sess *s, int i) { return s->base + (uint64_t)i * ((LEN + 4095) & ~4095u); }
 static uint32_t data_codec(const uint8_t *h) { return h[0] == 0x12 ? V4L2_PIX_FMT_AV1 : V4L2_PIX_FMT_HEVC; }
+static uint32_t last_bytes; static int cap_next;
 static int stub_ioctl(int fd, unsigned long req, ...)
 {
     va_list ap; va_start(ap, req); void *arg = va_arg(ap, void *); va_end(ap);
@@ -34,10 +35,11 @@ static int stub_ioctl(int fd, unsigned long req, ...)
     if (req == VIDIOC_QUERYCTRL) { struct v4l2_queryctrl *q = arg; if ((q->id & 0x0fffffff) >= 0x990001) { errno = EINVAL; return -1; } q->id = 0x990001; q->type = V4L2_CTRL_TYPE_INTEGER; q->flags = 0; q->default_value = 5; strcpy((char *)q->name, "Test"); return 0; }
     if (req == VIDIOC_G_CTRL) { ((struct v4l2_control *)arg)->value = s->ctrl; return 0; }
     if (req == VIDIOC_S_CTRL) { s->ctrl = ((struct v4l2_control *)arg)->value; return 0; }
+    if ((req == VIDIOC_QBUF || req == VIDIOC_DQBUF) && ((struct v4l2_buffer *)arg)->type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE) { struct v4l2_buffer *b = arg; if (req == VIDIOC_DQBUF) { b->index = (uint32_t)cap_next; b->m.planes[0].bytesused = 1000; b->flags = 0; } return 0; }
     if (req == VIDIOC_QBUF) { struct v4l2_buffer *b = arg; uint8_t h[4096];     // what the chip would read
         if (!s->streaming || pread(s->bfd[b->index], h, sizeof(h), 0) != sizeof(h)) return -1;
         int ok = 1; for (int i = 16; i < 4096; ++i) ok &= h[i] == (uint8_t)(b->index * 7 + 1);
-        pthread_mutex_lock(&mu); s->q++; s->qok += ok; s->wrong += data_codec(h) != s->chip; pthread_mutex_unlock(&mu); return 0; }
+        pthread_mutex_lock(&mu); last_bytes = b->m.planes[0].bytesused; s->q++; s->qok += ok; s->wrong += data_codec(h) != s->chip; pthread_mutex_unlock(&mu); return 0; }
     errno = ENOTTY; return -1;
 }
 static void *stub_mmap(void *a, size_t n, int pr, int fl, int fd, off_t o) { if (fail_map && (fl & MAP_FIXED) && --fail_map == 0) { errno = ENOMEM; return MAP_FAILED; } sess *s = of(fd); if (!s) return mmap(a, n, pr, fl, fd, o); for (int i = 0; i < s->count; ++i) if (off_of(s, i) == (uint64_t)o) return mmap(a, n, pr, fl, s->bfd[i], 0); errno = EINVAL; return MAP_FAILED; }
@@ -63,6 +65,31 @@ static void setup(int hooked)     // what vrlink does
 static void teardown(void) { uint32_t t = V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE; hook_ioctl(F, VIDIOC_STREAMOFF, &t); for (int i = 0; i < NB; ++i) hook_munmap(vm[i], LEN); struct v4l2_requestbuffers r; memset(&r, 0, sizeof(r)); r.type = t; hook_ioctl(F, VIDIOC_REQBUFS, &r); }
 static int leaks(void) { int n = 0; char p[64], t[128]; for (int i = 3; i < 200; ++i) { snprintf(p, sizeof(p), "/proc/self/fd/%d", i); ssize_t k = readlink(p, t, 127); if (k > 0) { t[k] = 0; n += strstr(t, "memfd:session") != NULL; } } return n; }
 static void fill(int av1) { for (int i = 0; i < NB; ++i) frame(i, av1); }
+// the rebuild, as calls into a pretend decoder library
+static slpd_pk_layout_l got; static int n_unpack;
+static void *st_create(char *m, size_t n) { snprintf(m, n, "stub"); return (void *)1; }
+static int st_import(void *u, int fd, uint32_t w, uint32_t h, uint32_t f, uint64_t m, const uint64_t *o, const uint64_t *p, uint64_t s, char *e, size_t n) { (void)u; (void)fd; (void)w; (void)h; (void)f; (void)m; (void)o; (void)p; (void)s; (void)e; (void)n; return 7; }
+static void st_release(void *u, int t) { (void)u; (void)t; }
+static int st_unpack(void *u, int t, const slpd_pk_layout_l *l, double *ms, char *e, size_t n) { (void)u; (void)t; (void)e; (void)n; *ms = 1; got = *l; n_unpack++; return 0; }
+static int st_export(void *u, int t, slpd_rgba_l *o, char *e, size_t n) { (void)u; (void)t; (void)e; (void)n; o->fd = -1; return 0; }
+// a frame as RuBi's PC part sends it: layout bytes 00 03 after two zeros (768 wide), which HEVC's rules would change
+static int packed(int i, int mode, int w, int h, int hp)
+{
+    uint8_t t[32] = {0x2a, 30, 31}; memcpy(t + 3, k_pk_uuid, 16); t[19] = (uint8_t)mode; uint16_t v[5] = {(uint16_t)w, (uint16_t)h, (uint16_t)hp, (uint16_t)(hp - h), 0x5a5a}; memcpy(t + 21, v, 10); t[31] = 0x80;
+    frame(i, 1); memcpy(vm[i] + 300000 - 32, t, 32); return queue(i);
+}
+static void show(int k, int capfd)    // one decoded picture through the capture queue
+{
+    struct v4l2_plane pl[1] = {{0}}; struct v4l2_buffer b; memset(&b, 0, sizeof(b)); b.type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE; b.memory = V4L2_MEMORY_DMABUF; b.index = (uint32_t)k; b.m.planes = pl; b.length = 1; pl[0].m.fd = capfd;
+    hook_ioctl(F, VIDIOC_QBUF, &b); cap_next = k; hook_ioctl(F, VIDIOC_DQBUF, &b);
+}
+static int colour(void)      // one packed stream, first frame already queued
+{
+    int cf = memfd_create("surface", MFD_CLOEXEC); uint64_t off[2] = {0, 0}, pit[2] = {1024, 1024}; fc_rep rep; int give = -1; memset(&rep, 0, sizeof(rep));
+    pk_note_export(cf, 768, 4608, VK_FORMAT_G10X6_B10X6R10X6_2PLANE_420_UNORM_3PACK16, 0, off, pit, 1000);
+    fc_req q = {FC_MAGIC, FC_GET, fd_inode(cf)}; int s = pk_serve(&q, &rep, &give); q.op = FC_ACK; pk_serve(&q, &rep, &give); memset(&got, 0, sizeof(got)); n_unpack = 0; show(2, cf); close(cf);
+    return s == 1 && n_unpack == 1 && got.mode == 4 && got.width == 768 && got.height == 3072 && got.packed_height == 4608 && got.strip == 1536;
+}
 int main(void)
 {
     setenv("HOME", "/nonexistent", 1);
@@ -86,5 +113,13 @@ int main(void)
     pthread_create(&p1, 0, thr, (void *)3); pthread_create(&p2, 0, thr, (void *)4); pthread_join(p1, &r1); pthread_join(p2, &r2); CHECK(s->qok == 19 && !s->wrong, "two frames in flight"); teardown(); hook_close(F);
     printf("7. finding a real epoll entry\n"); int ep = epoll_create1(0), ev = eventfd(0, 0); struct epoll_event e = {.events = EPOLLIN | EPOLLPRI, .data.u64 = 0x2f}, g; memset(&g, 0, sizeof(g)); epoll_ctl(ep, EPOLL_CTL_ADD, ev, &e); int fe = av1_find_epoll(ev, &g);
     CHECK(fe == ep && g.data.u64 == 0x2f && (g.events & (EPOLLIN | EPOLLPRI)) == (EPOLLIN | EPOLLPRI), "epoll %d, events 0x%x, data 0x%llx", fe, g.events, (unsigned long long)g.data.u64);
+    p_create = (pfn_slpd_create_l)st_create; p_pk_create = st_create; p_pk_import = st_import; p_pk_release = st_release; p_pk_unpack = st_unpack; p_pk_rgba_export = st_export; g_fc_armed = 1;
+    printf("8. AV1 with packed colour\n"); F = hook_open("/dev/video22", O_RDWR | O_NONBLOCK); setup(1); packed(3, 4, 768, 3072, 4608); s = of(F);
+    CHECK(s->qok == 1 && !s->wrong && s->chip == V4L2_PIX_FMT_AV1 && last_bytes == 300000 - 32 && g_pk.cur.mode == 4, "first frame: marker read, not sent to the decoder (%u bytes)", last_bytes);
+    CHECK(colour(), "picture rebuilt as 4:4:4 Foveated, 768x3072 in 768x4608"); for (int k = 0; k < 64; ++k) packed(k % NB, 4, 768, 3072, 4608); CHECK(s->qok == 65 && last_bytes == 299968, "64 more frames");
+    packed(1, 3, 768, 3072, 6144); CHECK(g_pk.cur.mode == 3 && g_pk.cur.hp == 6144, "switch to 4:4:4 while streaming"); frame(2, 1); queue(2); CHECK(g_pk.cur.mode == -1 && last_bytes == 300000, "and to plain 4:2:0"); packed(4, 4, 768, 3072, 6144); CHECK(g_pk.cur.mode == -1, "a wrong layout is not used");
+    teardown(); setup(1); packed(0, 4, 768, 3072, 4608); s = of(F); CHECK(s->q == 1 && s->qok == 1 && g_pk.cur.mode == 4 && colour(), "again after vrlink sets the decoder up again"); teardown(); hook_close(F); CHECK(g_pk.fd == -1, "closed");
+    printf("9. the same, decoder opened before the layer was loaded\n"); F = stub_open("/dev/video22", O_RDWR | O_NONBLOCK); setup(0); track(F, "/dev/video22"); emu_adopt_existing(F); packed(5, 4, 768, 3072, 4608); s = of(F);
+    CHECK(s->qok == 1 && last_bytes == 299968 && g_own_fd == -1 && g_pk.cur.mode == 4 && colour(), "switched and rebuilt"); int ok = 1; for (int k = 0; k < 64; ++k) { g_pk.cur.mode = -1; packed(k % NB, 4, 768, 3072, 4608); ok &= g_pk.cur.mode == 4 && last_bytes == 299968; } CHECK(ok && s->qok == 65, "marker seen in every buffer"); teardown(); hook_close(F);
     unlink("/tmp/slp_decode"); printf("RESULT: %s\n", fails ? "FAIL" : "PASS"); return fails;
 }

@@ -514,7 +514,10 @@ static int hook_ioctl(int fd, unsigned long req, ...)
         struct v4l2_buffer *b = arg;
         if (!emu_is_cand(fd)) {}                                             // the other thread decided meanwhile
         else if (emu_cand_qbuf_is_slpw(arg) && emu_takeover(fd) == 0) {}     // Pyrowave takes the decoder
-        else if (av1_take(fd, arg)) emu_cand_set(-1);                        // AV1 test: the hardware, set up for AV1
+        else if (av1_take(fd, arg)) {                                        // v7.38: the hardware, set up for AV1
+            pk_watch_start(fd);                                              // full colour as for HEVC
+            emu_cand_set(-1);
+        }
         else if (b && b->type == V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE) {
             slog("EMU: first frame on decoder fd %d is not SLPW -> stock hardware decode for this session", fd);
             // v7.26/v7.27: full-colour HEVC reads the stream through vrlink's OUTPUT mappings, or, when the session was
@@ -905,7 +908,7 @@ static void install_hooks(void)
     open_log();
     char exe[256] = {0};
     if (readlink("/proc/self/exe", exe, sizeof(exe) - 1) < 0) exe[0] = 0;
-    slog("slp layer v7.38 (AV1 test 3) loaded into pid %d (%s), mode %d; decoder stand-in %s", (int)getpid(), exe, g_active,
+    slog("slp layer v7.38 (AV1 test 4) loaded into pid %d (%s), mode %d; decoder stand-in %s", (int)getpid(), exe, g_active,
          emu_armed() ? "ARMED (auto-detect: Pyrowave streams decoded by Pyrowave, HEVC streams by the hardware)" : "not armed (observe-only)");
     if (g_active != 1) {
         slog("compositor mode: %s%s, no GOT patching", g_cfc ? "FULL COLOUR (shared-image swap of the stream views)" : "",

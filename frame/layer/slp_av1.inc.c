@@ -1,4 +1,4 @@
-// AV1 streams (test, 2026-12-28). RuBi on the PC can send AV1 instead of HEVC. vrlink sets the decoder up for HEVC and
+// v7.38 AV1 streams (2026-12-28). RuBi on the PC can send AV1 instead of HEVC. vrlink sets the decoder up for HEVC and
 // never looks at the data. The driver (iris) tells the chip the codec only once, when a session's first buffers are made
 // (iris_vb2_queue_setup -> session_open), so S_FMT on vrlink's session would be accepted and then decode nothing. So when
 // the first frame turns out to be AV1:
@@ -248,6 +248,12 @@ static int av1_swap(int fd, uint32_t fourcc, const struct v4l2_buffer *cur, uint
     for (int k = 0; k < EMU_NBUF; ++k) {                 // the tables follow
         const int i = g_cand.maps[k].addr ? av1_index(g_cand.maps[k].off) : -1;
         if (i >= 0) g_cand.maps[k].off = off[i];
+    }
+    if (adopted) {                                       // vrlink's own mappings, now known: the colour marker is read there
+        memset(g_cand.maps, 0, sizeof(g_cand.maps));
+        for (int k = 0; k < nm && k < EMU_NBUF; ++k) {
+            g_cand.maps[k].off = off[m[k].idx]; g_cand.maps[k].addr = m[k].addr; g_cand.maps[k].len = m[k].len;
+        }
     }
     memcpy(g_cand.out_off, off, sizeof(off[0]) * count);
     int unmapped = 0;                                    // the driver's own view: each buffer mapped by someone
