@@ -40,19 +40,19 @@ const RowDef kRows[] = {
      "Climb back after a brake", false, 100, 2000, 50, Fmt::Ms},
     {"general.enabled", "Pyrowave streaming", "Off falls back to HEVC. Takes effect when the stream restarts.", "Off = HEVC, after a stream restart", true, 0, 1, 1, Fmt::Int},
     // v2.4: full colour (4:4:4, 10-bit to the compositor). Switches live.
-    {"general.full_colour", "Full colour (4:4:4, 10-bit)",
+    {"general.full_colour", "Colour",
      "Full-resolution colour: crisper coloured edges, text and fine colour detail. The same bitrate is shared with twice the colour "
-     "data, so brightness detail gets a little less. Switches within a second. Warning: needs full colour enabled on the "
+     "data, so brightness detail gets a little less. Switches within a second. It needs full colour enabled on the "
      "Frame (./install.sh --full-colour there), or the headset shows no picture.",
      "Warning: needs full colour enabled on the Frame, or no picture", true, 0, 1, 1, Fmt::Int},
     // v2.7 (backend v53): Steam Link's own 4:2:0 conversion steps, for the normal (not full colour) stream
     {"general.sharp_chroma", "Sharper colour",
      "Halves the colour resolution with a sharper filter (the one Steam Link uses for HEVC) instead of a plain average, so "
-     "coloured edges and text stay crisper. Costs no bitrate. Not used with full colour.",
+     "coloured edges and text stay crisper. Costs no bitrate.",
      "Crisper coloured edges (not with full colour)", true, 0, 1, 1, Fmt::Int},
     {"general.luma_adjust", "Luma adjustment",
      "Corrects the brightness of each pixel for the reduced colour resolution (as Steam Link does for HEVC), so saturated "
-     "edges and thin coloured lines don't turn dark or blotchy. Costs no bitrate. Not used with full colour.",
+     "edges and thin coloured lines don't turn dark or blotchy. Costs no bitrate.",
      "No dark fringes on colour edges (not with full colour)", true, 0, 1, 1, Fmt::Int},
     // v2.8 (backend v57): two optional patches to Steam Link's own pacing (pc/encoder/vrlink_patch.h). Live.
     {"general.faster_recovery", "Faster stall recovery",
@@ -128,37 +128,35 @@ struct SectionDef {
 const SectionDef kSections[] = {
     {"stream", "Stream", "Stream"},
     {"foveation", "Foveation", "Foveated streaming"},
-    {"headset", "Headset", "Headset post-processing"},
-    {"colour", "Colour", "Colour"},
+    {"headset", "Headset filters", "Headset filters"},
     {"advanced", "Advanced", "Advanced"},
 };
 
 struct CardDef {
-    const char *section, *title, *sub;
+    const char *section, *id, *title, *help;   // help: what the ? next to the title shows ("" = no ?)
     std::vector<const char *> keys;
 };
+// Rows that don't apply right now are hidden (row_state).
 const std::vector<CardDef> kCards = {
-    {"stream", "Bitrate",
+    {"stream", "picture", "Picture", "", {"general.full_colour", "general.sharp_chroma", "general.luma_adjust"}},
+    {"stream", "link", "Bitrate and smoothness",
      "Pyrowave follows the bandwidth target set in SteamVR's Steam Link settings. Raise that target for more quality; keep the "
-     "multiplier near 1.0 so packet pacing stays clean.",
-     {"general.multiplier", "general.safety_brake", "general.brake_recovery_ms"}},
-    {"stream", "Where the bits go", "How each frame's budget is split between the sharp centre views and the wide views.",
-     {"weights.fovea", "weights.wide", "weights.under_inset",
-      "weights.inset_shown", "weights.inset_edge_boost"}},
-    {"foveation", "Peripheral blur",
+     "multiplier near 1.0 so packet pacing stays clean. The last two change Steam Link's own behaviour, in memory while it runs "
+     "(never its files). If another tool already changes Steam Link's pacing, set these in one place only.",
+     {"general.multiplier", "general.safety_brake", "general.brake_recovery_ms", "general.faster_recovery", "general.no_slow_reset"}},
+    {"foveation", "blur", "Peripheral blur",
      "Detail your eyes cannot resolve away from the gaze is removed before encoding, so the bits go where you look.",
-     {"foveation.strength", "foveation.contrast", "foveation.chroma_lod", "foveation.chroma_luma", "foveation.edge_ramp"}},
-    {"foveation", "Eye tracking", "",   // subtitle filled from status.json
-     {"foveation.gaze_now", "foveation.locator", "foveation.hide"}},
-    {"headset", "Headset filters", "Run on the Frame after decoding. Sent with the stream: no headset setup needed.",
-     {"frame.wide_blur", "frame.wide_blur_contrast", "frame.temporal", "frame.sharpen"}},
-    {"colour", "", "", {"general.full_colour", "general.sharp_chroma", "general.luma_adjust"}},   // v2.6: no card header
-    {"advanced", "SteamVR", "", {"app.dashboard"}},
-    {"advanced", "Steam Link pacing", "Optional changes to Steam Link's own behaviour, made in "
-     "memory while it runs (never to its files). Off by default. If another tool already changes Steam Link's pacing, set these in one place only.",
-     {"general.faster_recovery", "general.no_slow_reset"}},
-    {"advanced", "Fine tuning", "Rarely needed. Reset to defaults puts everything back.",
-     {"foveation.fov", "foveation.max_lod", "foveation.gaze_delay_ms", "foveation.hide_margin", "foveation.true_angles", "frame.temporal_clamp"}},
+     {"foveation.strength", "foveation.contrast", "foveation.edge_ramp", "foveation.chroma_lod", "foveation.chroma_luma"}},
+    {"foveation", "bits", "Where the bits go", "How each frame's budget is split between the sharp centre views and the wide views.",
+     {"weights.fovea", "weights.wide"}},
+    {"foveation", "eyes", "Eye tracking", "Gaze comes from SteamVR's eye tracking. Its status shows here while streaming.",
+     {"foveation.gaze_now", "foveation.locator", "foveation.hide", "foveation.hide_margin"}},
+    {"headset", "filters", "Headset filters", "Run on the Frame after decoding. Sent with the stream: no headset setup needed.",
+     {"frame.wide_blur", "frame.wide_blur_contrast", "frame.temporal", "frame.temporal_clamp", "frame.sharpen"}},
+    {"advanced", "steamvr", "SteamVR", "The overlay has the most-used settings and opens from the SteamVR dashboard.", {"app.dashboard"}},
+    {"advanced", "tuning", "Fine tuning", "Rarely needed. Reset to defaults puts everything back.",
+     {"foveation.fov", "foveation.max_lod", "foveation.gaze_delay_ms", "foveation.true_angles", "weights.under_inset",
+      "weights.inset_shown", "weights.inset_edge_boost"}},
 };
 
 struct TabDef {
@@ -197,22 +195,30 @@ std::string format_value(Fmt f, double v)
 }
 
 // ---- data model types ----
+struct Opt {
+    Rml::String id, label;
+    bool on = false;
+};
 struct Row {
-    Rml::String key, label, hint, display;
+    Rml::String key, label, hint, display, tag;   // hint: the overlay's line under the name; tag: a short notice next to it
     Rml::String btn;   // v2.6: "Default" (value differs from the default) / "Mine" (back to the value before) / ""
-    bool slider = true, on = false, last = false;
-    float min = 0, max = 1, step = 0.1f, value = 0, pct = 0, pos = 0;
+    bool seg = false, slider = true, toggle = false, on = false, last = false, sub = false, hide = false;
+    float min = 0, max = 1, step = 0.1f, value = 0, pct = 0;
+    std::vector<Opt> opts;
 };
 struct Card {
-    Rml::String title, sub;
+    Rml::String title, help, note;   // help: key of its tooltip; note: status text on the right
     std::vector<Row> rows;
 };
 struct Item {
     Rml::String id, label;
     bool on = false;
 };
+struct Tip {
+    Rml::String head, text;
+};
 struct Stat {
-    Rml::String label, value, unit, note;
+    Rml::String id, label, value, unit;
     bool accent = false;
 };
 struct Chip {
@@ -238,7 +244,11 @@ struct App::Impl {
     Rml::DataModelHandle model;
 
     // bound variables
-    Rml::String latency_line;
+    bool tip_open = false;
+    std::vector<Tip> tips;
+    std::map<std::string, std::string> notes;   // the stats' tooltips
+    struct TipAt { std::string key; float x = 0, y = 0, h = 0; } tip_hover, tip_pin;   // the ? under the mouse / the clicked one
+    Rml::String pending;
     Rml::String section = "stream", title, tab = "foveation", footer_title, footer_sub, error;
     bool streaming = false;
     std::vector<Item> nav, tabs;
@@ -263,7 +273,9 @@ struct App::Impl {
         r.key = d->key;
         r.label = d->label;
         r.hint = mode == Mode::Overlay && d->short_hint ? d->short_hint : d->hint;
+        r.toggle = d->toggle;
         r.slider = !d->toggle;
+        if (mode == Mode::Desktop) row_state(r);
         double v = settings.get(d->key);
         if (d->toggle) {
             r.on = v > 0.5;
@@ -274,7 +286,6 @@ struct App::Impl {
             r.step = d->step;
             r.value = (float)std::min<double>(std::max<double>(v, d->min), d->max);
             r.pct = 100.f * (r.value - r.min) / (r.max - r.min);
-            r.pos = std::round(r.pct * 10.f);   // the slider itself always runs 0..1000; snapping happens here
             r.display = format_value(d->fmt, d->fmt == Fmt::MsAuto ? v : r.value);   // shows what is applied (the backend clamps too)
         }
         if (tune_key(d->key)) {
@@ -283,6 +294,86 @@ struct App::Impl {
             else if (it != mine.end() && std::fabs(it->second - settings.def(d->key)) > 1e-6) r.btn = "Mine";
         }
         return r;
+    }
+
+    // desktop: rows that are a choice, belong to the row above, or don't apply right now
+    void row_state(Row &r) const
+    {
+        const std::string k = r.key;
+        auto on = [&](const char *key) { return settings.get(key) > 0.5; };
+        if (k == "general.full_colour") {
+            const bool full = on("general.full_colour");
+            r.seg = true;
+            r.toggle = false;
+            r.opts = {{"0", "4:2:0", !full}, {"1", "4:4:4", full}};
+            r.tag = full ? "Needs full colour enabled on the Frame" : "";   // or no picture: not only in the tooltip
+        } else if (k == "general.sharp_chroma" || k == "general.luma_adjust") {
+            r.hide = on("general.full_colour");
+        } else if (k == "general.brake_recovery_ms") {
+            r.sub = true;
+            r.hide = settings.get("general.safety_brake") <= 0;
+        } else if (k == "foveation.chroma_luma") {
+            r.sub = true;
+            r.hide = settings.get("foveation.chroma_lod") <= 0;
+        } else if (k == "foveation.hide_margin") {
+            r.sub = true;
+            r.hide = !on("foveation.hide");
+        } else if (k == "frame.wide_blur_contrast") {
+            r.sub = true;
+            r.hide = settings.get("frame.wide_blur") <= 0;
+        } else if (k == "frame.temporal_clamp") {
+            r.sub = true;
+            r.hide = settings.get("frame.temporal") <= 0;
+        }
+    }
+
+    // ---- the ? tooltips
+    void fill_tips(const std::string &key)
+    {
+        tips.clear();
+        const RowDef *d = row_def(key);
+        if (key == "general.full_colour") {
+            tips.push_back({"4:2:0", "The normal picture: brightness in full detail, colour at half the resolution. Sharper colour and Luma adjustment make the most of it."});
+            tips.push_back({"4:4:4, 10-bit", d->hint});
+        } else if (d) {
+            tips.push_back({"", d->hint});
+        } else if (key == "tune") {
+            tips.push_back({"", "Compares your tune with the defaults: the first click resets every setting and remembers yours, the second puts "
+                                "yours back. The arrows next to each setting do the same for one setting. Remembered until the app closes."});
+        } else if (key.rfind("card.", 0) == 0) {
+            for (const CardDef &c : kCards)
+                if (key == std::string("card.") + c.id) tips.push_back({"", !strcmp(c.id, "eyes") && status.live ? gaze_text() : c.help});
+        } else if (notes.count(key)) {
+            tips.push_back({"", notes[key]});
+        }
+    }
+    void show_tip()
+    {
+        const std::string &k = !tip_hover.key.empty() ? tip_hover.key : tip_pin.key;
+        tip_open = !k.empty();
+        if (tip_open) fill_tips(k);
+        if (model) { model.DirtyVariable("tip_open"); model.DirtyVariable("tips"); }
+        visible_change = true;
+    }
+    void close_tips() { tip_hover = tip_pin = {}; show_tip(); }
+    // Below its ?, or above it where there's no room. After a layout pass: its height depends on the text.
+    bool place_tip()
+    {
+        if (!tip_open || !doc) return false;
+        Rml::Element *e = doc->GetElementById("tip");
+        if (!e) return false;
+        const TipAt &a = !tip_hover.key.empty() ? tip_hover : tip_pin;
+        const float dp = ctx->GetDensityIndependentPixelRatio(), gap = 6 * dp, edge = 10 * dp;
+        const Rml::Vector2f box = e->GetBox().GetSize(Rml::BoxArea::Border);
+        const Rml::Vector2i win = ctx->GetDimensions();
+        const float x = std::max(edge, std::min(a.x - 20 * dp, win.x - box.x - edge));
+        float y = a.y + a.h + gap;
+        if (y + box.y > win.y - edge) y = a.y - box.y - gap >= edge ? a.y - box.y - gap : std::max(edge, win.y - box.y - edge);
+        const Rml::Vector2f now = e->GetAbsoluteOffset(Rml::BoxArea::Border);
+        if (std::fabs(now.x - x) < 0.6f && std::fabs(now.y - y) < 0.6f) return false;
+        e->SetProperty(Rml::PropertyId::Left, Rml::Property(x, Rml::Unit::PX));
+        e->SetProperty(Rml::PropertyId::Top, Rml::Property(y, Rml::Unit::PX));
+        return true;
     }
 
     bool is_def(const std::string &key) const { return std::fabs(settings.get(key) - settings.def(key)) < 1e-4; }
@@ -327,10 +418,10 @@ struct App::Impl {
         cards.clear();
         for (const CardDef &c : kCards) {
             if (section != c.section) continue;
-            Card card{c.title, c.sub, {}};
-            if (!strcmp(c.title, "Eye tracking")) card.sub = gaze_text();
-            if (!strcmp(c.title, "SteamVR"))
-                card.sub = "The overlay has the most-used settings and opens from the SteamVR dashboard.";
+            Card card{c.title, c.help[0] ? std::string("card.") + c.id : std::string(), "", {}};
+            if (!strcmp(c.id, "eyes") && status.live)
+                card.note = status.gaze_calibrated == 1 ? fmt("Calibrated \xC2\xB7 %.1f px error", status.gaze_resid_px)
+                                                         : std::string("Calibrating: look around for a few seconds");
             for (const char *k : c.keys) card.rows.push_back(make_row(k));
             cards.push_back(std::move(card));
         }
@@ -352,29 +443,35 @@ struct App::Impl {
         const LatencyCapture &cap = capture;
         // v2.9: game to decoded is the span Steam Link's debug graph adds up; render to photon (incl. the Frame's wait
         // to show the picture) reads much higher than the graph, so it is only in the line below
-        stats.push_back({"Stream latency", cap.valid ? fmt("%.1f", cap.decoded_ms) : dash, cap.valid ? "ms" : "",
-                         cap.valid ? "game to decoded, as in the debug graph \xC2\xB7 " + cap.when : "after vrlink's next timing capture", true});
-        latency_line = cap.valid ? std::string("vrlink timing capture, ") + cap.when +
-                                       fmt(" (medians): PC %.1f ms", cap.pc_ms) + fmt(" \xC2\xB7 network %.1f", cap.net_ms) +
-                                       fmt(" \xC2\xB7 Frame decode %.1f", cap.decode_ms) +
-                                       fmt(" \xC2\xB7 %.1f ms game to decoded. ", cap.decoded_ms) +
-                                       fmt("Steam Link expects the Frame to show it %.1f ms after that", cap.display_ms) +
-                                       fmt(" (%.1f ms game to photon).", cap.total_ms)
-                                 : std::string();
-        stats.push_back({"Bitrate", status.live ? fmt("%.0f", status.mbps) : dash, "Mbps",
-                         status.live && status.width ? fmt("%.0f px", status.width) : "Pyrowave stream", false});
+        notes.clear();
+        auto stat = [&](const char *id, const char *label, const std::string &value, const char *unit, const std::string &note, bool accent = false) {
+            stats.push_back({id, label, value, unit, accent});
+            notes[id] = note;
+        };
+        const std::string line =
+            cap.valid ? fmt("PC %.1f ms", cap.pc_ms) + fmt(" \xC2\xB7 network %.1f", cap.net_ms) + fmt(" \xC2\xB7 Frame decode %.1f", cap.decode_ms) +
+                            fmt(" \xC2\xB7 %.1f ms game to decoded. ", cap.decoded_ms) +
+                            fmt("Steam Link expects the Frame to show it %.1f ms after that", cap.display_ms) +
+                            fmt(" (%.1f ms game to photon).", cap.total_ms)
+                      : std::string();
+        stat("stat.latency", "Stream latency", cap.valid ? fmt("%.1f", cap.decoded_ms) : dash, cap.valid ? "ms" : "",
+             cap.valid ? "Game to decoded, as in Steam Link's debug graph. From its timing capture at " + cap.when + " (medians): " + line
+                       : "Shows after Steam Link's next timing capture.", true);
+        stat("stat.bitrate", "Bitrate", status.live ? fmt("%.0f", status.mbps) : dash, "Mbps",
+             status.live && status.width ? fmt("The Pyrowave stream, %.0f px wide.", status.width) : "The Pyrowave stream.");
         // v40 backend splits the PC time: Pyrowave's own encode, and the wait for vrlink's atlas rendering, which
         // queues behind the game on the GPU (large when the game is GPU-bound; not ours to speed up)
         if (status.live && status.wait_ms >= 0)
-            stats.push_back({"Encode", fmt("%.1f", std::max(0.0, status.encode_ms - status.wait_ms)), "ms",
-                             fmt("Pyrowave \xC2\xB7 +%.1f ms GPU queue", status.wait_ms), false});
+            stat("stat.encode", "Encode", fmt("%.1f", std::max(0.0, status.encode_ms - status.wait_ms)), "ms",
+                 fmt("Pyrowave's own encode. Before it, the picture waits %.1f ms for the GPU, behind the game.", status.wait_ms));
         else
-            stats.push_back({"Encode", status.live ? fmt("%.1f", status.encode_ms) : dash, "ms",
-                             status.live ? "incl. GPU queue (game)" : "PC, high priority", false});
-        stats.push_back({"Frame rate", status.live ? fmt("%.0f", hz) : dash, "Hz", "frames encoded per second", false});
-        stats.push_back({"Gaze", status.live && status.gaze_calibrated == 1 ? fmt("%.1f", status.gaze_resid_px) : dash,
-                         status.gaze_calibrated == 1 ? "px" : "",
-                         !status.live ? "eye tracking" : status.gaze_calibrated == 1 ? "calibration error" : "calibrating", false});
+            stat("stat.encode", "Encode", status.live ? fmt("%.1f", status.encode_ms) : dash, "ms",
+                 status.live ? "On the PC, including the wait for the GPU behind the game." : "On the PC.");
+        stat("stat.rate", "Frame rate", status.live ? fmt("%.0f", hz) : dash, "Hz", "Frames encoded per second.");
+        stat("stat.gaze", "Gaze error", status.live && status.gaze_calibrated == 1 ? fmt("%.1f", status.gaze_resid_px) : dash,
+             status.live && status.gaze_calibrated == 1 ? "px" : "", gaze_text());
+        // the stream is still Pyrowave, but the switch is off
+        pending = status.live && !enabled_on ? "Restart the stream to apply: HEVC instead of Pyrowave" : "";
         if (status.live) {
             chips.push_back({capture.valid ? fmt("%.1f ms to decoded", capture.decoded_ms)
                                            : fmt("%.1f ms encode", status.wait_ms >= 0 ? std::max(0.0, status.encode_ms - status.wait_ms)
@@ -389,6 +486,7 @@ struct App::Impl {
         footer_sub = status.live ? (status.backend ? fmt("Settings apply live. Backend v%.0f", status.backend) : "Settings apply live.")
                                  : "Settings are saved and apply when a stream starts.";
         error = settings.last_error();
+        if (tip_open) show_tip();
         if (model) model.DirtyAllVariables();
         visible_change = true;
     }
@@ -413,17 +511,42 @@ struct App::Impl {
         return keys;
     }
 
-    void on_slide(const std::string &key, double pos)
+    // A slider has one position per step (value 0..number of steps), so its knob jumps from notch to notch. Set from here
+    // rather than bound in the pages: rows are reused between pages, and the number of steps has to be there before the value.
+    bool sync_sliders()
+    {
+        if (!doc) return false;
+        Rml::ElementList l;
+        doc->QuerySelectorAll(l, "input.range");
+        bool any = false;
+        for (Rml::Element *e : l) {
+            const RowDef *d = row_def(e->GetAttribute<Rml::String>("key", ""));
+            if (!d || d->toggle) continue;
+            const float steps = std::round((d->max - d->min) / d->step);
+            const float at = std::min(std::max(std::round(((float)settings.get(d->key) - d->min) / d->step), 0.f), steps);
+            if (std::fabs(e->GetAttribute<float>("max", 0) - steps) > 0.01f) { e->SetAttribute("max", steps); any = true; }
+            if (std::fabs(e->GetAttribute<float>("value", -1) - at) > 0.01f) { e->SetAttribute("value", at); any = true; }
+        }
+        return any;
+    }
+
+    void on_slide(const std::string &key, double notch)
     {
         if (in_update) return;
         const RowDef *d = row_def(key);
         if (!d) return;
-        double raw = d->min + std::min(std::max(pos, 0.0), 1000.0) / 1000.0 * (d->max - d->min);
-        double v = d->min + std::round((raw - d->min) / d->step) * d->step;
+        double v = std::min<double>(d->min + std::round(notch) * d->step, d->max);
         v = std::round(v * 1e4) / 1e4;
         double cur = settings.get(key);
         if (std::fabs(v - cur) < 1e-6) return;
         settings.set(key, v);
+        rebuild();
+    }
+
+    void on_pick(const std::string &key, const std::string &id)
+    {
+        if (!row_def(key)) return;
+        settings.set(key, id == "1");
         rebuild();
     }
 
@@ -482,13 +605,30 @@ struct App::Impl {
     {
         Rml::DataModelConstructor c = ctx->CreateDataModel("app");
         if (!c) return false;
+        if (auto h = c.RegisterStruct<Opt>()) {
+            h.RegisterMember("id", &Opt::id);
+            h.RegisterMember("label", &Opt::label);
+            h.RegisterMember("on", &Opt::on);
+        }
+        c.RegisterArray<std::vector<Opt>>();
+        if (auto h = c.RegisterStruct<Tip>()) {
+            h.RegisterMember("head", &Tip::head);
+            h.RegisterMember("text", &Tip::text);
+        }
+        c.RegisterArray<std::vector<Tip>>();
         if (auto h = c.RegisterStruct<Row>()) {
             h.RegisterMember("key", &Row::key);
             h.RegisterMember("label", &Row::label);
             h.RegisterMember("hint", &Row::hint);
             h.RegisterMember("display", &Row::display);
             h.RegisterMember("btn", &Row::btn);
+            h.RegisterMember("tag", &Row::tag);
+            h.RegisterMember("seg", &Row::seg);
             h.RegisterMember("slider", &Row::slider);
+            h.RegisterMember("toggle", &Row::toggle);
+            h.RegisterMember("sub", &Row::sub);
+            h.RegisterMember("hide", &Row::hide);
+            h.RegisterMember("opts", &Row::opts);
             h.RegisterMember("on", &Row::on);
             h.RegisterMember("last", &Row::last);
             h.RegisterMember("min", &Row::min);
@@ -496,12 +636,12 @@ struct App::Impl {
             h.RegisterMember("step", &Row::step);
             h.RegisterMember("value", &Row::value);
             h.RegisterMember("pct", &Row::pct);
-            h.RegisterMember("pos", &Row::pos);
         }
         c.RegisterArray<std::vector<Row>>();
         if (auto h = c.RegisterStruct<Card>()) {
             h.RegisterMember("title", &Card::title);
-            h.RegisterMember("sub", &Card::sub);
+            h.RegisterMember("help", &Card::help);
+            h.RegisterMember("note", &Card::note);
             h.RegisterMember("rows", &Card::rows);
         }
         c.RegisterArray<std::vector<Card>>();
@@ -512,10 +652,10 @@ struct App::Impl {
         }
         c.RegisterArray<std::vector<Item>>();
         if (auto h = c.RegisterStruct<Stat>()) {
+            h.RegisterMember("id", &Stat::id);
             h.RegisterMember("label", &Stat::label);
             h.RegisterMember("value", &Stat::value);
             h.RegisterMember("unit", &Stat::unit);
-            h.RegisterMember("note", &Stat::note);
             h.RegisterMember("accent", &Stat::accent);
         }
         c.RegisterArray<std::vector<Stat>>();
@@ -542,7 +682,9 @@ struct App::Impl {
         c.Bind("footer_title", &footer_title);
         c.Bind("footer_sub", &footer_sub);
         c.Bind("error", &error);
-        c.Bind("latency_line", &latency_line);
+        c.Bind("tips", &tips);
+        c.Bind("tip_open", &tip_open);
+        c.Bind("pending", &pending);
 
         c.BindEventCallback("slide", [this](Rml::DataModelHandle, Rml::Event &ev, const Rml::VariantList &args) {
             if (args.size() < 1) return;
@@ -562,8 +704,38 @@ struct App::Impl {
         c.BindEventCallback("rowreset", [this](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &args) {
             if (!args.empty()) on_rowreset(args[0].Get<Rml::String>());
         });
+        c.BindEventCallback("pick", [this](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &args) {
+            if (args.size() >= 2) on_pick(args[0].Get<Rml::String>(), args[1].Get<Rml::String>());
+        });
+        auto at = [](const Rml::VariantList &args, Rml::Event &ev) {
+            TipAt t;
+            Rml::Element *e = ev.GetCurrentElement();
+            if (args.empty() || !e) return t;
+            const Rml::Vector2f p = e->GetAbsoluteOffset(Rml::BoxArea::Border);
+            t.key = args[0].Get<Rml::String>(); t.x = p.x; t.y = p.y; t.h = e->GetBox().GetSize(Rml::BoxArea::Border).y;
+            return t;
+        };
+        c.BindEventCallback("tiphover", [this, at](Rml::DataModelHandle, Rml::Event &ev, const Rml::VariantList &args) {
+            tip_hover = at(args, ev);
+            show_tip();
+        });
+        c.BindEventCallback("tipleave", [this](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &) {
+            tip_hover = {};
+            show_tip();
+        });
+        c.BindEventCallback("tippin", [this, at](Rml::DataModelHandle, Rml::Event &ev, const Rml::VariantList &args) {
+            const TipAt t = at(args, ev);
+            const bool same = tip_pin.key == t.key;
+            tip_pin = same ? TipAt{} : t;
+            if (same) tip_hover = {};      // a second click closes it, also with the mouse still on it
+            show_tip();
+            ev.StopPropagation();
+        });
+        c.BindEventCallback("tipclose", [this](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &) {
+            if (tip_open) close_tips();
+        });
         c.BindEventCallback("section", [this](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &args) {
-            if (!args.empty()) { section = args[0].Get<Rml::String>(); rebuild(); }
+            if (!args.empty()) { section = args[0].Get<Rml::String>(); close_tips(); rebuild(); }
         });
         c.BindEventCallback("tab", [this](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &args) {
             if (!args.empty()) { tab = args[0].Get<Rml::String>(); rebuild(); }
@@ -604,6 +776,8 @@ void App::update_context()
 {
     d->in_update = true;
     d->ctx->Update();
+    const bool sliders = d->sync_sliders(), tip = d->place_tip();
+    if (sliders || tip) d->ctx->Update();
     d->in_update = false;
 }
 

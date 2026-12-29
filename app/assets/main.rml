@@ -23,58 +23,60 @@
 		#main { flex: 1 1 auto; display: flex; flex-direction: column; height: 100%; }
 		#header { height: 64dp; flex: 0 0 64dp; padding: 0 28dp; border-bottom: 1dp #1c1c24; box-sizing: border-box; display: flex; flex-direction: row; align-items: center; justify-content: space-between; }
 		#header h1 { font-size: 18dp; font-weight: 600; }
-		#header .lbl { font-size: 12dp; color: #8c8c9c; margin-right: 8dp; }
-		.seg.on { background-color: #4fe0c8; color: #0b0b0f; }
+		#header .lbl { font-size: 12dp; color: #9a9aaa; }
+		#content { flex: 1 1 auto; overflow-y: auto; padding: 18dp 28dp 14dp 28dp; box-sizing: border-box; }
 
-		#content { flex: 1 1 auto; overflow-y: auto; padding: 24dp 28dp 28dp 28dp; box-sizing: border-box; }
+		/* the ? next to a name: hover for its text, click to keep it open */
+		.q { width: 18dp; height: 18dp; line-height: 17dp; border-radius: 10dp; border-width: 1dp; border-color: #4a4a5a; margin: 0 8dp;
+		     font-size: 11dp; font-weight: 600; text-align: center; color: #a9a9b8; cursor: pointer; }
+		.q:hover { color: #4fe0c8; border-color: #4fe0c8; }
+		#tip { position: absolute; left: 0; top: 0; width: 460dp; box-sizing: border-box; padding: 14dp 16dp 6dp 16dp; border-radius: 12dp; z-index: 50;
+		       background-color: #1d1d27; border-width: 1dp; border-color: #4a4a5a; pointer-events: none; }
+		#tip .part { margin-bottom: 8dp; }
+		#tip .h { font-size: 13dp; font-weight: 600; line-height: 19dp; }
+		#tip .x { font-size: 12dp; line-height: 18dp; color: #d3d3dd; }
 
-		#stats { display: flex; flex-direction: row; margin-bottom: 18dp; }
-		.latline { font-size: 12dp; color: #8c8c9c; margin: 0 2dp 18dp 2dp; }
-		.stat { flex: 1 1 0; padding: 16dp; border-radius: 12dp; background-color: #111117; border-width: 1dp; border-color: #1f1f28; margin-right: 12dp; }
-		.stat.last { margin-right: 0; }
-		.stat .l { font-size: 12dp; color: #8c8c9c; }
-		.stat .v { font-size: 24dp; margin-top: 6dp; color: #ededf2; }
-		.stat .u { font-family: Inter; font-size: 13dp; color: #8c8c9c; font-weight: 500; margin-left: 4dp; }
-		.stat .n { font-size: 11dp; color: #8c8c9c; margin-top: 6dp; }
-		.stat.accent { border-color: #ff7eb659; box-shadow: #ff7eb614 0 0 0 1dp inset; }
+		#stats { display: flex; flex-direction: row; margin-bottom: 14dp; border-radius: 12dp; background-color: #111117; border-width: 1dp; border-color: #1f1f28; }
+		.stat { flex: 1 1 0; padding: 12dp 20dp; }
+		.stat .l { display: flex; flex-direction: row; align-items: center; font-size: 12dp; color: #9a9aaa; }
+		.stat .v { font-size: 20dp; margin-top: 4dp; color: #ededf2; }
+		.stat .u { font-family: Inter; font-size: 13dp; color: #9a9aaa; font-weight: 500; margin-left: 4dp; }
 		.stat.accent .v { color: #ff9cc8; }
 
-		.card { border-radius: 14dp; background-color: #111117; border-width: 1dp; border-color: #1f1f28; margin-bottom: 18dp; }
-		.card .head { padding: 18dp 20dp 12dp 20dp; }
+		.card { border-radius: 14dp; background-color: #111117; border-width: 1dp; border-color: #1f1f28; margin-bottom: 14dp; }
+		.card .chead { display: flex; flex-direction: row; align-items: center; padding: 14dp 20dp 11dp 20dp; }
 		.card h2 { font-size: 14dp; font-weight: 600; }
-		.card .sub { font-size: 12dp; color: #8c8c9c; line-height: 18dp; margin-top: 4dp; }
-		.crow { padding: 14dp 20dp; border-top: 1dp #1b1b23; display: flex; flex-direction: row; align-items: center; }
-		.crow .txt { flex: 1 1 auto; margin-right: 24dp; }
+		.crow { height: 50dp; box-sizing: border-box; padding: 0 20dp; border-top: 1dp #1b1b23; display: flex; flex-direction: row; align-items: center; }
+		.crow.sub { padding-left: 40dp; border-top-color: #1b1b2300; }
+		.crow.hide { display: none; }
 		.crow .lab { font-size: 13dp; font-weight: 500; }
-		.crow .hint { font-size: 12dp; color: #8c8c9c; line-height: 17dp; margin-top: 3dp; }
-		.crow .ctl { flex: 0 0 360dp; width: 360dp; }
-		.crow .slider { flex: 1 1 auto; margin-right: 14dp; }
-		.crow .val { width: 64dp; flex: 0 0 64dp; text-align: right; font-size: 13dp; }
-		.crow .state { font-size: 12dp; color: #8c8c9c; margin-right: 10dp; }
-		.crow .tg { justify-content: flex-end; }
-
-		#colour { border-radius: 14dp; background-color: #111117; border: 1dp #2c2c3a; padding: 22dp; display: flex; flex-direction: row; align-items: flex-start; }
-		#colour img { width: 40dp; height: 40dp; margin-right: 18dp; }
-		#colour h2 { font-size: 14dp; font-weight: 600; margin-right: 10dp; }
-		#colour p { font-size: 13dp; color: #a3a3b2; line-height: 20dp; margin-top: 8dp; max-width: 620dp; }
-		#colour .switch { opacity: 0.5; cursor: default; background-color: #1b1b24; margin-left: 18dp; }
-		#colour .switch .knob { background-color: #5f5f70; }
-		.actions { margin-bottom: 18dp; }
-		/* v2.6: Pyrowave on/off in the header, per-control Default / Mine */
-		#header .btn { margin-right: 18dp; }
-		#pyro { padding: 6dp 6dp 6dp 14dp; border-radius: 12dp; background-color: #111117; border-width: 1dp; border-color: #262632; }
+		.crow.sub .lab { color: #b9b9c6; }
+		.crow .slider { width: 260dp; flex: 0 0 260dp; }
+		.crow .val { width: 96dp; flex: 0 0 96dp; text-align: right; font-size: 13dp; }
+		.undo { width: 30dp; height: 30dp; line-height: 29dp; border-radius: 8dp; text-align: center; font-size: 17dp; color: #9a9aaa; margin-right: 8dp; cursor: pointer; }
+		.undo:hover { color: #ededf2; background-color: #1b1b24; }
+		.crow .segs { flex: 0 0 auto; }
+		.crow .seg { height: 32dp; line-height: 32dp; display: flex; flex-direction: row; align-items: center; }
+		.seg.on, .seg.on:hover { background-color: #4fe0c8; color: #0b0b0f; }
+		/* short tags for what a setting costs: none/low mint, mild amber, high pink */
+		.cost { padding: 2dp 8dp; border-radius: 6dp; font-size: 11dp; font-weight: 500; margin-right: 8dp;
+		        color: #a9a9b8; background-color: #1b1b24; border-width: 1dp; border-color: #2a2a36; }
+		.cost.mild { color: #f2c46d; border-color: #f2c46d59; background-color: #f2c46d14; }
+		#pending { flex: 0 0 auto; margin: 0 28dp 16dp 28dp; padding: 11dp 18dp; border-radius: 12dp; font-size: 13dp; line-height: 19dp; color: #ffb3d4;
+		           background-color: #2a1822; border-width: 1dp; border-color: #ff7eb659; }
+		.chead .st { font-size: 12dp; color: #9a9aaa; }
+		.undo.mine { color: #ff9cc8; }
+		.undo.mine:hover { color: #ffb3d4; background-color: #ff7eb614; }
+		.actions { margin-bottom: 14dp; }
+		.actions .btn { margin-bottom: 2dp; }
+		#header .btn { margin-right: 18dp; height: 32dp; line-height: 32dp; border-radius: 17dp; }
+		#pyro { margin-left: 14dp; }
 		#pyro .t { font-size: 13dp; font-weight: 500; }
-		#pyro .s { font-size: 11dp; color: #8c8c9c; margin-top: 1dp; }
-		#pyro .switch { margin-left: 14dp; }
-		.crow .rb { width: 76dp; flex: 0 0 76dp; margin-left: 14dp; }
-		.rbtn { height: 28dp; line-height: 28dp; border-radius: 8dp; text-align: center; font-size: 12dp; font-weight: 500; color: #a3a3b2;
-		        background-color: #1b1b24; border-width: 1dp; border-color: #2a2a36; cursor: pointer; }
-		.rbtn:hover { color: #ededf2; background-color: #22222d; }
-		.rbtn.mine { color: #ffb3d4; border-color: #ff7eb659; background-color: #ff7eb614; }
+		#pyro .st { font-size: 12dp; color: #9a9aaa; margin-right: 10dp; }
 	</style>
 </head>
 <body>
-<div id="root" data-model="app">
+<div id="root" data-model="app" data-event-mousedown="tipclose()">
 	<div id="nav">
 		<div id="brand" class="row">
 			<img src="logo.tga"/>
@@ -95,29 +97,52 @@
 			<h1>{{title}}</h1>
 			<div class="row">
 				<span class="lbl">{{tune_note}}</span>
+				<div class="q" data-event-mouseover="tiphover('tune')" data-event-mouseout="tipleave()" data-event-mousedown="tippin('tune')">?</div>
 				<div class="btn" data-if="tune_btn != ''" data-event-click="action('tune')">{{tune_btn}}</div>
 				<div id="pyro" class="row">
-					<div class="col">
-						<span class="t">Pyrowave streaming</span>
-						<span class="s">{{enabled_note}} · applies at stream restart</span>
-					</div>
+					<span class="t">Pyrowave streaming</span>
+					<div class="q" data-event-mouseover="tiphover('general.enabled')" data-event-mouseout="tipleave()" data-event-mousedown="tippin('general.enabled')">?</div>
+					<span class="st">{{enabled_note}}</span>
 					<div class="switch" data-class-on="enabled_on" data-event-click="toggle('general.enabled')"><div class="knob"/></div>
 				</div>
 			</div>
 		</div>
 
-		<div id="content">
+		<div id="content" data-event-scroll="tipclose()">
 			<div class="error" data-if="error != ''" style="margin-bottom: 12dp;">{{error}}</div>
 
 			<div id="stats" data-if="section == 'stream'">
-				<div class="stat" data-for="s, i : stats" data-class-accent="s.accent" data-class-last="i == stats.size - 1">
-					<div class="l">{{s.label}}</div>
+				<div class="stat" data-for="s : stats" data-class-accent="s.accent">
+					<div class="l"><span>{{s.label}}</span><div class="q" data-event-mouseover="tiphover(s.id)" data-event-mouseout="tipleave()" data-event-mousedown="tippin(s.id)">?</div></div>
 					<div class="v mono"><span>{{s.value}}</span><span class="u">{{s.unit}}</span></div>
-					<div class="n">{{s.note}}</div>
 				</div>
 			</div>
 
-			<div class="latline" data-if="section == 'stream' &amp;&amp; latency_line != ''">{{latency_line}}</div>
+			<div class="card" data-for="c : cards">
+				<div class="chead">
+					<h2>{{c.title}}</h2>
+					<div class="q" data-if="c.help != ''" data-event-mouseover="tiphover(c.help)" data-event-mouseout="tipleave()" data-event-mousedown="tippin(c.help)">?</div>
+					<div class="grow"/>
+					<div class="st" data-if="c.note != ''">{{c.note}}</div>
+				</div>
+				<div class="crow" data-for="r : c.rows" data-class-sub="r.sub" data-class-hide="r.hide">
+					<div class="lab">{{r.label}}</div>
+					<div class="q" data-event-mouseover="tiphover(r.key)" data-event-mouseout="tipleave()" data-event-mousedown="tippin(r.key)">?</div>
+					<div class="cost mild" data-if="r.tag != ''">{{r.tag}}</div>
+					<div class="grow"/>
+					<div class="undo" data-if="r.btn != ''" data-class-mine="r.btn == 'Mine'" data-event-click="rowreset(r.key)"><span data-if="r.btn == 'Default'">↺</span><span data-if="r.btn == 'Mine'">↻</span></div>
+					<div class="segs" data-if="r.seg">
+						<div class="seg" data-for="o : r.opts" data-class-on="o.on" data-event-click="pick(r.key, o.id)"><span>{{o.label}}</span></div>
+					</div>
+					<div class="slider" data-if="r.slider">
+						<div class="track"><div class="fill" data-style-width="r.pct + '%'"/></div>
+						<input type="range" class="range" min="0" max="1" step="1" value="0"
+							data-attr-key="r.key" data-event-change="slide(r.key, ev.value)"/>
+					</div>
+					<div class="val mono" data-if="r.slider">{{r.display}}</div>
+					<div class="switch" data-if="r.toggle" data-class-on="r.on" data-event-click="toggle(r.key)"><div class="knob"/></div>
+				</div>
+			</div>
 
 			<div class="row actions" data-if="section == 'advanced'">
 				<div class="btn" data-event-click="action('logs')">Open logs folder</div>
@@ -125,35 +150,13 @@
 				<div class="btn" data-event-click="action('folder')">Open data folder</div>
 				<div class="btn danger" data-event-click="action('reset_all')">Reset to defaults</div>
 			</div>
-
-			<div class="card" data-for="c : cards">
-				<div class="head" data-if="c.title != ''">
-					<h2>{{c.title}}</h2>
-					<div class="sub" data-if="c.sub != ''">{{c.sub}}</div>
-				</div>
-				<div class="crow" data-for="r : c.rows">
-					<div class="txt">
-						<div class="lab">{{r.label}}</div>
-						<div class="hint">{{r.hint}}</div>
-					</div>
-					<div class="ctl row" data-if="r.slider">
-						<div class="slider">
-							<div class="track"><div class="fill" data-style-width="r.pct + '%'"/></div>
-							<input type="range" class="range" min="0" max="1000" step="1"
-								data-attr-value="r.pos" data-event-change="slide(r.key, ev.value)"/>
-						</div>
-						<span class="val mono">{{r.display}}</span>
-					</div>
-					<div class="ctl row tg" data-if="!r.slider">
-						<span class="state">{{r.display}}</span>
-						<div class="switch" data-class-on="r.on" data-event-click="toggle(r.key)"><div class="knob"/></div>
-					</div>
-					<div class="rb">
-						<div class="rbtn" data-if="r.btn != ''" data-class-mine="r.btn == 'Mine'" data-event-click="rowreset(r.key)">{{r.btn}}</div>
-					</div>
-				</div>
-			</div>
-
+		</div>
+		<div id="pending" data-if="pending != ''">{{pending}}</div>
+	</div>
+	<div id="tip" data-if="tip_open">
+		<div class="part" data-for="t : tips">
+			<div class="h" data-if="t.head != ''">{{t.head}}</div>
+			<div class="x">{{t.text}}</div>
 		</div>
 	</div>
 </div>

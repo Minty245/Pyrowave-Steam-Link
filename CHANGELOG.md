@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.2.3 - unreleased
+
+A tidier app, and AV1 support on the headset for RuBi 1.1.
+
+- Pyrowave Link: descriptions moved into **?** tooltips (hover, or click to keep one open), so every page fits without
+  scrolling. Settings that don't apply right now are hidden, Colour is a 4:2:0 / 4:4:4 choice on the Stream page, and an
+  arrow next to a setting puts it back to its default (a second click brings yours back). Same settings and values as before.
+- Pyrowave Link: sliders move from step to step and no longer jitter (also in the SteamVR dashboard).
+- Frame (layer v7.38): when RuBi sends AV1 instead of HEVC, the headset sets its hardware decoder up for AV1 and rebuilds
+  the full colour as for HEVC. Nothing changes for Pyrowave and HEVC streams.
+
 ## 1.2.2 - unreleased
 
 Lower latency for HEVC full colour (Steam Link Full Colour); nothing else changes.

@@ -79,7 +79,7 @@ your home folder (`~/.local/lib/slp` and one Vulkan layer manifest); nothing in 
 changed.
 
 **Full colour** (optional): run `./install.sh --full-colour` on the Frame (or answer "y" in `Install-Frame.cmd`),
-reboot the Frame, then switch *Full colour* on in Pyrowave Link. Only switch it on in the app when the Frame has
+reboot the Frame, then set *Colour* to 4:4:4 in Pyrowave Link (Stream page). Only do that when the Frame has
 it enabled: otherwise the headset shows no picture.
 
 ## Use

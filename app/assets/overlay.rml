@@ -89,11 +89,11 @@
 			<div class="ctl" data-if="r.slider">
 				<div class="slider">
 					<div class="track"><div class="fill" data-style-width="r.pct + '%'"/></div>
-					<input type="range" class="range" min="0" max="1000" step="1"
-						data-attr-value="r.pos" data-event-change="slide(r.key, ev.value)"/>
+					<input type="range" class="range" min="0" max="1" step="1" value="0"
+						data-attr-key="r.key" data-event-change="slide(r.key, ev.value)"/>
 				</div>
 			</div>
-			<div class="ctl tg" data-if="!r.slider">
+			<div class="ctl tg" data-if="r.toggle">
 				<div class="switch" data-class-on="r.on" data-event-click="toggle(r.key)"><div class="knob"/></div>
 			</div>
 			<span class="val mono">{{r.display}}</span>
