@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.2.3 - unreleased
+## 1.2.3
 
 A tidier app, and AV1 support on the headset for RuBi 1.1.
 
@@ -11,7 +11,7 @@ A tidier app, and AV1 support on the headset for RuBi 1.1.
 - Frame (layer v7.38): when RuBi sends AV1 instead of HEVC, the headset sets its hardware decoder up for AV1 and rebuilds
   the full colour as for HEVC. Nothing changes for Pyrowave and HEVC streams.
 
-## 1.2.2 - unreleased
+## 1.2.2
 
 Lower latency for HEVC full colour (Steam Link Full Colour); nothing else changes.
 
@@ -24,7 +24,7 @@ Lower latency for HEVC full colour (Steam Link Full Colour); nothing else change
   Off switch on the Frame: `touch ~/.local/lib/slp/FC_SYNC_REBUILD` (then restart SteamVR). If anything it needs is
   missing, it falls back to the old behaviour and says so in the log.
 
-## 1.2.1 - unreleased
+## 1.2.1
 
 Clearer wording; no change to streaming.
 
