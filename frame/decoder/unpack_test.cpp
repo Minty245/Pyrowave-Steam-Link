@@ -172,27 +172,43 @@ int main(int argc, char **argv)
 	if (!u.init(&err)) { printf("init: %s\n", err.c_str()); return 1; }
 	printf("GPU %s, %dx%d, surface format %u\n", u.device_name().c_str(), W, H, fmt);
 	int fails = 0;
-	for (int mode : {0, 1, 2, 3, 4}) {
-		if (mode == 4 && (H != 4 * W || (W & 63))) { printf("4:4:4 in the insets: needs H = 4W, W multiple of 64 - skipped\n"); continue; }
+	for (int mode : {0, 1, 2, 3, 4, 5, 6}) {
+		if (mode >= 4 && (H != 4 * W || (W & 63))) { printf("4:4:4 in the insets: needs H = 4W, W multiple of 64 - skipped\n"); continue; }
 		int Hp = mode == 4 ? H + H / 2 : mode >= 2 ? 2 * H : (((H + H / 3) + 15) & ~15);
 		int E = Hp - H;
-		const int Ws = W + padw, Hs = Hp + padh;
+		// v7.39: 5 = 4:4:4 in the insets side by side (RuBi on Linux, pc/linux/pack.comp), 6 = plain 4:2:0 beside the column
+		const bool side = mode >= 5;
+		if (side) { Hp = H; E = (W / 2 + 63) & ~63; }
+		const int Wt = W + (side ? E : 0), Ws = Wt + padw, Hs = Hp + padh;
 		std::vector<uint16_t> yp(size_t(Ws) * Hs, uint16_t(1023 << 6)), uv(size_t(Ws / 2) * (Hs / 2) * 2, uint16_t(77 << 6));
 		// (mode 0 luma: plain Y')
 		for (int y = 0; y < Hp; y++)
 			for (int x = 0; x < W; x++) {
 				float v;
-				if (mode == 0 || (mode == 4 && y < H)) { float c[3]; rgb(x, y, c); v = y < H ? c[0] * K[0] + c[1] * K[1] + c[2] * K[2] : 0; }
+				if (mode == 0 || (mode >= 4 && y < H)) { float c[3]; rgb(x, y, c); v = y < H ? c[0] * K[0] + c[1] * K[1] + c[2] * K[2] : 0; }
 				else v = ps_y(x, y, mode, Hp, E);
 				yp[size_t(y) * Ws + x] = q10(v);
 			}
 		for (int j = 0; j < Hp / 2; j++)
 			for (int i = 0; i < W / 2; i++) {
 				float o[2];
-				ps_uv(i, j, mode, E, o);
+				ps_uv(i, j, side ? 0 : mode, E, o);   // side by side: Steam Link's 4:2:0; the insets' Cr is written below
 				uv[(size_t(j) * (Ws / 2) + i) * 2] = q10(o[0]);
 				uv[(size_t(j) * (Ws / 2) + i) * 2 + 1] = q10(o[1]);
 			}
+		if (side)   // the column: every inset pixel's Cb and the lower quarters' Cr go where unpack.comp says (6: rubbish)
+			for (int y = 0; y < H; y++)
+				for (int x = 0; x < W; x++) {
+					const int tile = y / W, ly = y - tile * W;
+					if (tile & 1) continue;
+					const int cx = x < E ? W + x : W + x - E, cy = x < E ? y : y + W;
+					float c[3], o[2];
+					rgb(x, y, c); cbcr(c, o);
+					yp[size_t(cy) * Ws + cx] = mode == 5 ? q10(o[0]) : uint16_t(rand() & 0xffc0);
+					const int ox = (ly & 32) ? cx : x, oy = (ly & 32) ? cy : y;
+					const size_t at = (size_t((oy - ly) / 2 + (ly & ~63) / 2 + (ly & 31)) * (Ws / 2) + (ox & ~63) / 2 + (x & 31)) * 2 + ((x & 32) ? 1 : 0);
+					if (mode == 5) uv[at] = q10(o[1]); else if (ly & 32) uv[at] = uint16_t(rand() & 0xffc0);
+				}
 		int t = u.create_test_surface(uint32_t(Ws), uint32_t(Hs), fmt, yp, uv, &err);
 		if (t < 0) { printf("surface: %s\n", err.c_str()); return 1; }
 		PackedLayout l;
@@ -225,7 +241,10 @@ int main(int argc, char **argv)
 				uint32_t v = px[size_t(y) * Ws + x];
 				float cr = d10(v), yy = d10(v >> 10), cb = d10(v >> 20);
 				if (y >= H) { bad_below += (yy != 0.0f || fabsf(cb - 512 / 1023.0f) > 1e-3f); continue; }
-				if (x >= W) { bad_pad += v != px[size_t(y) * Ws + W - 1]; continue; }   // repeats the last column
+				if (x >= W) {   // repeats the last column (side by side: at least the next 16, the rest is never shown)
+					if (!side || x < W + 16) bad_pad += v != px[size_t(y) * Ws + W - 1];
+					continue;
+				}
 				float ey = Yq(x, y), ecb, ecr;
 				const int tile = y / W;
 				if (mode == 4 && !(tile & 1)) {   // gaze inset: tiled 4:4:4
@@ -234,7 +253,13 @@ int main(int argc, char **argv)
 					ecb = Yq(x, H + k * W + ly);
 					ecr = Cq((x & ~63) / 2 + (x & 31), row, (x & 32) ? 1 : 0);
 				}
-				else if (mode == 4) {   // wide view: bilinear 4:2:0 within its own chroma rows
+				else if (mode == 5 && !(tile & 1)) {   // the same, side by side
+					const int ly = y - tile * W, cx = x < E ? W + x : W + x - E, cy = x < E ? y : y + W;
+					const int ox = (ly & 32) ? cx : x, oy = (ly & 32) ? cy : y;
+					ecb = Yq(cx, cy);
+					ecr = Cq((ox & ~63) / 2 + (x & 31), (oy - ly) / 2 + (ly & ~63) / 2 + (ly & 31), (x & 32) ? 1 : 0);
+				}
+				else if (mode == 4 || mode == 5) {   // wide view: bilinear 4:2:0 within its own chroma rows
 					float tx = (x - 0.5f) * 0.5f, ty = (y - 0.5f) * 0.5f, fx = tx - floorf(tx), fy = ty - floorf(ty);
 					int lo = tile * (W / 2), hi = (tile + 1) * (W / 2) - 1;
 					int ax = std::max(0, std::min(W / 2 - 1, int(floorf(tx)))), bx = std::max(0, std::min(W / 2 - 1, int(floorf(tx)) + 1));
@@ -283,8 +308,8 @@ int main(int argc, char **argv)
 		fails += !ok;
 		printf("%s (%dx%d in %dx%d, surface %dx%d): GPU vs CPU unpack max diff %.2f LSB, area below %s, padding %s -> %s | "
 		       "RGB PSNR %.2f dB (gaze insets %.2f), chroma PSNR %.2f dB  [%.2f ms]\n",
-		       mode == 4 ? "4:4:4 in the insets" : mode == 3 ? "4:4:4 tiled" : mode == 2 ? "4:4:4 split" : mode == 1 ? "4:2:2" : "4:2:0",
-		       W, H, W, Hp, Ws, Hs, maxd * 1023.0, bad_below ? "NOT black" : "black", bad_pad ? "WRONG" : "edge",
+		       mode == 6 ? "4:2:0 beside the column" : mode == 5 ? "4:4:4 in the insets, side by side" : mode == 4 ? "4:4:4 in the insets" : mode == 3 ? "4:4:4 tiled" : mode == 2 ? "4:4:4 split" : mode == 1 ? "4:2:2" : "4:2:0",
+		       W, H, Wt, Hp, Ws, Hs, maxd * 1023.0, bad_below ? "NOT black" : "black", bad_pad ? "WRONG" : "edge",
 		       ok ? "MATCH" : "MISMATCH", psnr(mse_rgb / (3 * n)), H == 4 * W ? psnr(mse_in / (3 * n / 2)) : 0.0,
 		       psnr(mse_c / (2 * n)), ms);
 		u.release(t);

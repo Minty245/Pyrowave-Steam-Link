@@ -590,7 +590,9 @@ static void record_unpack(Unpacker::Impl &m, Surf &t, const PackedLayout &l, VkC
 	vkCmdPushConstants(c, p.pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), pc);
 	// v7.33: only the picture's rows: the rows below stay black from the clear at import (vrcompositor never shows
 	// them), which saved a quarter (4:2:2) to half (4:4:4) of the work and writes per frame
-	vkCmdDispatch(c, (t.w + 15) / 16, (uint32_t(std::min(int(t.h), l.height)) + 15) / 16, 1);
+	// v7.39: side by side, also only the picture's columns (plus a few for the filter at its edge)
+	const uint32_t cols = l.side() ? std::min(t.w, uint32_t(l.width) + 16) : t.w;
+	vkCmdDispatch(c, (cols + 15) / 16, (uint32_t(std::min(int(t.h), l.height)) + 15) / 16, 1);
 	// release both back
 	Unpacker::Impl::barrier(c, t.rimg, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
 	                        VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_PIPELINE_STAGE_2_NONE, 0,
@@ -604,7 +606,7 @@ static bool layout_fits(const Surf &t, const PackedLayout &l)
 {
 	// v7.31: the decoder pads its surfaces (width to its tile alignment, e.g. 1280 -> 1344, 704 -> 768; height to 32), so
 	// the picture only has to fit inside the surface
-	return !(l.width > int(t.w) || l.packed_height > int(t.h) || l.height <= 0 || l.height > l.packed_height || l.width < 2);
+	return !(l.width + (l.side() ? l.strip : 0) > int(t.w) || l.packed_height > int(t.h) || l.height <= 0 || l.height > l.packed_height || l.width < 2);
 }
 
 bool Unpacker::unpack(int index, const PackedLayout &l, double *ms, std::string *err)

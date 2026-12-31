@@ -18,7 +18,12 @@
 //     the luma strip at row H + kW + ly; Cr in 32x32 quarters at chroma column (x & ~63) / 2 + (x & 31) of the Cb plane
 //     (x & 32 == 0) or the Cr plane, chroma row tW/2 + j (ly & 32 == 0, over the inset) or 2W + kW/2 + j (over its Cb
 //     block), j = (ly & ~63) / 2 + (ly & 31).
-//   mode 0: a plain 4:2:0 picture on top (bilinear chroma, centred siting).
+//   mode 5, mode 4 side by side (v7.39+, RuBi on Linux: AMD's encoder stops at 4352 rows; W a multiple of 64): the picture
+//     stays W x 4W and the insets' colour sits in a column E = W/2 (rounded up to 64) wide to its right. Inset k (tile
+//     t = 2k): Cb of pixel (x, ly) at luma (W + x, tW + ly) for x < E, else (W + x - E, (t + 1)W + ly), i.e. beside the
+//     inset, then beside the wide view under it. Cr in the same 32x32 quarters as mode 4: top quarters over the inset,
+//     bottom quarters over their own Cb pixels.
+//   mode 0 (and 6, the same beside mode 5's unused column): a plain 4:2:0 picture on top (bilinear chroma, centred siting).
 // The surface is read through an immutable YCbCr sampler (identity model, full range, midpoint siting, NEAREST
 // filters): sampling the centre of luma texel (x, y) returns luma (x, y) and chroma texel (x/2, y/2).
 // v7.31: the surface (Ws x Hs) can be larger than the packed picture (W x Hp): the decoder pads it (1280 -> 1344 wide,
@@ -60,7 +65,7 @@ void main()
     ivec2 p = ivec2(min(q.x, pc.W - 1), q.y);   // the picture's pixel (padding repeats the last column)
     float y = Yl(p.x, p.y);
     vec2 c;
-    if (pc.mode == 4) {
+    if (pc.mode == 4 || pc.mode == 5) {
         int t = p.y / pc.W, ly = p.y - t * pc.W;
         if ((t & 1) != 0) {   // wide view: Steam Link's 4:2:0, chroma kept inside the view's own rows
             vec2 tt = (vec2(p) - 0.5) * 0.5;
@@ -71,9 +76,11 @@ void main()
             c = mix(mix(Cp(a.x, a.y), Cp(b.x, a.y), f.x), mix(Cp(a.x, b.y), Cp(b.x, b.y), f.x), f.y);
         } else {              // gaze inset k: tiled 4:4:4
             int k = t / 2, j = (ly & ~63) / 2 + (ly & 31);
-            int row = (ly & 32) == 0 ? t * pc.W / 2 + j : 2 * pc.W + k * pc.W / 2 + j;
-            vec2 v = Cp((p.x & ~63) / 2 + (p.x & 31), row);
-            c = vec2(Yl(p.x, pc.H + k * pc.W + ly), (p.x & 32) == 0 ? v.x : v.y);
+            ivec2 cb = pc.mode == 4 ? ivec2(p.x, pc.H + k * pc.W + ly)     // where this pixel's Cb is
+                     : p.x < pc.E ? ivec2(pc.W + p.x, p.y) : ivec2(pc.W + p.x - pc.E, p.y + pc.W);
+            ivec2 o = (ly & 32) == 0 ? p : cb;                             // Cr: over the inset, or over that Cb
+            vec2 v = Cp((o.x & ~63) / 2 + (p.x & 31), (o.y - ly) / 2 + j);
+            c = vec2(Yl(cb.x, cb.y), (p.x & 32) == 0 ? v.x : v.y);
         }
     } else if (pc.mode == 3) {
         vec2 v = Cp((p.x & ~63) / 2 + (p.x & 31), (p.y & ~63) / 2 + (p.y & 31) + ((p.y & 32) != 0 ? pc.H / 2 : 0));

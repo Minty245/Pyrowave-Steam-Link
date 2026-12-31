@@ -12,11 +12,12 @@ struct RgbaExport;
 
 struct PackedLayout
 {
-	int mode = 0;          // 0 plain 4:2:0, 1 packed 4:2:2, 2 packed 4:4:4
+	int mode = 0;          // see unpack.comp
 	int width = 0;         // W
 	int height = 0;        // H: the picture
 	int packed_height = 0; // Hp: the surface
-	int strip = 0;         // E (4:2:2)
+	int strip = 0;         // E: rows below the picture, or (side by side, modes 5 and 6) columns to its right
+	bool side() const { return mode == 5 || mode == 6; }
 };
 
 struct SurfaceDesc

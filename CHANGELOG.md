@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Frame (layer v7.39): a second layout for full colour HEVC, side by side: the gaze insets' colour in a column to the right of
+  the picture instead of below it. For RuBi on Linux, where AMD's encoder stops at 4352 rows. Windows streams are unchanged.
+
 ## 1.2.3
 
 A tidier app, and AV1 support on the headset for RuBi 1.1.

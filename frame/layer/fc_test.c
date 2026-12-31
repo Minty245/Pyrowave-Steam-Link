@@ -334,6 +334,33 @@ int main(void)
         CHECK(nimg == 1 && h == 4096, "reused image handle: one entry, the newest size (%d entries, h %u)", nimg, h);
         CHECK(nmem == 1 && size == 768ull * 4096 * 2, "reused memory handle: one entry, the newest surface (%d entries)", nmem);
     }
+    printf("side by side (v7.39):\n");
+    {
+        const VkFormat F10 = VK_FORMAT_G10X6_B10X6R10X6_2PLANE_420_UNORM_3PACK16;
+        CHECK(stream_surface_shape(F10, 1728, 4352) && stream_surface_shape(F10, 1152, 3072) && stream_surface_shape(F10, 768, 3072) &&
+              stream_surface_shape(F10, 960, 2304), "wide stream surfaces are recognised");
+        CHECK(!stream_surface_shape(F10, 2464, 2464) && !stream_surface_shape(F10, 1056, 1024) && !stream_surface_shape(F10, 1920, 1080),
+              "camera and overlay pictures aren't");
+        uint8_t au[320];
+        memset(au, 0x11, sizeof(au));
+        static const uint8_t head[] = {0, 0, 0, 1, 0x4e, 1, 5};
+        memcpy(au, head, sizeof(head));
+        memcpy(au + 8, k_pk_uuid, 16);
+        pk_layout_l l;
+        #define MARK(m, w_, h_, hp_, e_) do { uint16_t v_[5] = {w_, h_, hp_, e_, 0x5a5a}; au[24] = m; au[25] = 1; memcpy(au + 26, v_, 10); } while (0)
+        MARK(5, 1088, 4352, 4352, 576);
+        CHECK(pk_parse_marker(au, sizeof(au), &l) && l.mode == 5 && pk_width(&l) == 1664, "marker: 1088x4352 with a 576 column");
+        MARK(6, 768, 3072, 3072, 384);
+        CHECK(pk_parse_marker(au, sizeof(au), &l) && l.mode == 6 && pk_width(&l) == 1152, "marker: plain picture beside the column");
+        MARK(5, 1088, 4352, 4352, 544);
+        CHECK(!pk_parse_marker(au, sizeof(au), &l), "a column that isn't in whole blocks is refused");
+        MARK(5, 1088, 4352, 6528, 576);
+        CHECK(!pk_parse_marker(au, sizeof(au), &l), "side by side and taller at once is refused");
+        MARK(4, 768, 3072, 4608, 1536);
+        CHECK(pk_parse_marker(au, sizeof(au), &l) && l.mode == 4 && pk_width(&l) == 768, "the Windows layout is read as before");
+        MARK(7, 768, 3072, 3072, 384);
+        CHECK(!pk_parse_marker(au, sizeof(au), &l), "an unknown layout is refused");
+    }
     printf("RESULT: %s\n", fails ? "FAIL" : "PASS");
     return fails != 0;
 }

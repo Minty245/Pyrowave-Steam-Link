@@ -139,7 +139,7 @@ typedef int (*pfn_slpd_frame_info)(const void *, size_t, uint32_t *, uint32_t *,
 // v7.26 HEVC full colour (RuBi, formerly Steam Link Full Colour): rebuilds the full-colour picture from a packed 4:2:0 HEVC picture
 // the hardware decoded into a vrlink surface (layouts: unpack.comp). Own device; independent of slpd_decoder.
 typedef struct slpd_pk slpd_pk;
-typedef struct slpd_pk_layout { int mode, width, height, packed_height, strip; } slpd_pk_layout;   // mode 0 4:2:0, 1 4:2:2, 2 4:4:4
+typedef struct slpd_pk_layout { int mode, width, height, packed_height, strip; } slpd_pk_layout;   // modes: unpack.comp
 SLPD_API slpd_pk *slpd_pk_create(char *err, size_t errlen);   // on success err holds the GPU name
 SLPD_API void slpd_pk_destroy(slpd_pk *pk);
 // v7.33: shared RGBA images compressed (UBWC) where the driver allows (default 1) or LINEAR (0); for later imports.

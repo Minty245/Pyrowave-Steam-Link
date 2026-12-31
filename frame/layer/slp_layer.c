@@ -908,7 +908,7 @@ static void install_hooks(void)
     open_log();
     char exe[256] = {0};
     if (readlink("/proc/self/exe", exe, sizeof(exe) - 1) < 0) exe[0] = 0;
-    slog("slp layer v7.38 loaded into pid %d (%s), mode %d; decoder stand-in %s", (int)getpid(), exe, g_active,
+    slog("slp layer v7.39 loaded into pid %d (%s), mode %d; decoder stand-in %s", (int)getpid(), exe, g_active,
          emu_armed() ? "ARMED (auto-detect: Pyrowave streams decoded by Pyrowave, HEVC streams by the hardware)" : "not armed (observe-only)");
     if (g_active != 1) {
         slog("compositor mode: %s%s, no GOT patching", g_cfc ? "FULL COLOUR (shared-image swap of the stream views)" : "",
@@ -1132,11 +1132,12 @@ static uint64_t g_timg_mod[MAX_TRACKED_IMG], g_timg_off[MAX_TRACKED_IMG][2], g_t
 static VkImage g_surf_img[MAX_TRACKED_IMG];
 static uint64_t g_surf_size[MAX_TRACKED_IMG];
 // A stream surface: 2-plane 4:2:0 (8 or 10 bit), as wide as the stream and 4 tiles tall, or taller for a packed
-// full-colour HEVC picture (v7.26: up to 8 tiles).
+// full-colour HEVC picture (v7.26: up to 8 tiles), or wider for one packed side by side (v7.39: at least 2x as tall as wide,
+// the decoder's padding included).
 static int stream_surface_shape(VkFormat f, uint32_t w, uint32_t h)
 {
     return (f == VK_FORMAT_G8_B8R8_2PLANE_420_UNORM || f == VK_FORMAT_G10X6_B10X6R10X6_2PLANE_420_UNORM_3PACK16) &&
-           w >= 256 && h >= 4 * w && h <= 8 * w && !(h & 1);
+           w >= 256 && h >= 2 * w && h <= 8 * w && !(h & 1);
 }
 static pthread_mutex_t g_img_mutex = PTHREAD_MUTEX_INITIALIZER;
 static void track_image(VkImage im, VkFormat f, uint32_t w, uint32_t h)
@@ -1204,7 +1205,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL slp_CreateImage(VkDevice d, const VkImageC
     // Compositor mode: only stream-sized surfaces (the decode images are 1344x5376), so the log cap is not
     // spent on overlay / UI / camera textures.
     // v7.18: any stream size (the stream is 4 tiles tall: width x 4*width, e.g. 1152x4608), YCbCr surfaces only
-    if (g_active == 2) interesting = ci->extent.width >= 256 && ci->extent.height >= 4 * ci->extent.width &&
+    if (g_active == 2) interesting = ci->extent.width >= 256 && ci->extent.height >= 2 * ci->extent.width &&
                                      ci->extent.height <= 8 * ci->extent.width && is_ycbcr_format(ci->format);   // v7.26: taller
     if (interesting && r == VK_SUCCESS && out) track_image(*out, ci->format, ci->extent.width, ci->extent.height);
     if (interesting && r == VK_SUCCESS && out && has_explicit && nplanes == 2) {   // v7.26: remember the plane layout

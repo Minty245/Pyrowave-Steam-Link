@@ -673,6 +673,8 @@ static int fc_wait_target_locked(uint64_t ino, int *ci_out, int *known_out, doub
 // packed stream is on; vrcompositor gets those images through the same handover socket as Pyrowave's full colour.
 // When vrlink dequeues a decoded surface, the full-colour picture is rebuilt into its RGBA image before vrlink sees it.
 typedef struct { int mode, w, h, hp, e; } pk_layout_l;
+static int pk_side(const pk_layout_l *l) { return l->mode == 5 || l->mode == 6; }   // v7.39: colour beside the picture, e wide
+static uint32_t pk_width(const pk_layout_l *l) { return (uint32_t)(l->w + (pk_side(l) ? l->e : 0)); }   // of the whole coded picture
 typedef struct { uint64_t ino; int fd; int target; uint32_t w, h, vkfmt; uint64_t mod, off[2], pitch[2], size; int out; } pk_surf;
 static struct {
     int fd;                  // watched hardware decoder fd (-1 = none)
@@ -707,6 +709,12 @@ static int pk_layout(const uint8_t d[12], pk_layout_l *out)
     uint16_t v[5];
     memcpy(v, d + 2, 10);
     pk_layout_l l = {d[0], v[0], v[1], v[2], v[3]};
+    // v7.39: 5 = mode 4 side by side, 6 = plain 4:2:0 beside an unused column (RuBi's fallback for single pictures)
+    if (pk_side(&l)) {
+        if (l.w < 256 || (l.w & 63) || l.h != 4 * l.w || l.hp != l.h || l.h > 8192 || l.e != ((l.w / 2 + 63) & ~63)) return 0;
+        *out = l;
+        return 1;
+    }
     if (l.mode > 4 || l.w < 64 || l.h < 64 || l.hp < l.h || l.hp > 8192 || l.e != l.hp - l.h || (l.w & 1) || (l.h & 1))
         return 0;
     // v7.34: mode 4 (4:4:4 in the gaze insets) only for four stacked square views, 64-aligned, 1.5x tall
@@ -904,9 +912,10 @@ static void pk_ioctl(int fd, unsigned long req, void *arg, int pre, int ret)
                     } else found = pk_parse_marker(data, n, &l);
                     if (found) {
                         if (!had || memcmp(&l, &g_pk.cur, sizeof(l)) != 0)
-                            slog("HEVC FULL COLOUR: stream is packed %s: %dx%d in a %dx%d picture", l.mode == 4 ? "4:4:4 in the gaze insets, 4:2:0 in the wide views" : l.mode == 3 ? "4:4:4"
+                            slog("HEVC FULL COLOUR: stream is packed %s: %dx%d in a %ux%d picture", l.mode == 6 ? "4:2:0 (PC fallback, side by side)"
+                                 : l.mode == 5 ? "4:4:4 in the gaze insets, side by side" : l.mode == 4 ? "4:4:4 in the gaze insets, 4:2:0 in the wide views" : l.mode == 3 ? "4:4:4"
                                  : l.mode == 2 ? "4:4:4 (split halves, Full Colour 0.1.x)"
-                                 : l.mode == 1 ? "4:2:2" : "4:2:0 (PC fallback)", l.w, l.h, l.w, l.hp);
+                                 : l.mode == 1 ? "4:2:2" : "4:2:0 (PC fallback)", l.w, l.h, pk_width(&l), l.hp);
                         g_pk.cur = l;
                     } else {
                         if (had) slog("HEVC FULL COLOUR: no marker any more: plain 4:2:0 stream");
@@ -949,7 +958,7 @@ static void pk_ioctl(int fd, unsigned long req, void *arg, int pre, int ret)
     // v7.31: the decoder pads its surfaces (width to its tile alignment: 1280 -> 1344, 704 -> 768; height: 6832 -> 6848),
     // so the packed picture only has to fit with at most that much padding. v7.30 required an exact match and rebuilt
     // padded packed pictures as plain 4:2:0 (scrambled colour at e.g. 832 or 1280 wide).
-    if (g_pk.cur.mode >= 0 && (uint32_t)g_pk.cur.w <= sw && (uint32_t)g_pk.cur.hp <= sh && sw - (uint32_t)g_pk.cur.w < 256 &&
+    if (g_pk.cur.mode >= 0 && pk_width(&g_pk.cur) <= sw && (uint32_t)g_pk.cur.hp <= sh && sw - pk_width(&g_pk.cur) < 256 &&
         sh - (uint32_t)g_pk.cur.hp < 128) {
         lay.mode = g_pk.cur.mode; lay.width = g_pk.cur.w; lay.height = g_pk.cur.h; lay.packed_height = g_pk.cur.hp;
         lay.strip = g_pk.cur.e;
@@ -958,7 +967,7 @@ static void pk_ioctl(int fd, unsigned long req, void *arg, int pre, int ret)
         static uint32_t said_w, said_h;
         if (g_pk.cur.mode >= 0 && (said_w != sw || said_h != sh)) {
             said_w = sw; said_h = sh;
-            slog("HEVC FULL COLOUR: packed %dx%d picture does not fit surface %ux%u: shown as plain 4:2:0", g_pk.cur.w,
+            slog("HEVC FULL COLOUR: packed %ux%d picture does not fit surface %ux%u: shown as plain 4:2:0", pk_width(&g_pk.cur),
                  g_pk.cur.hp, sw, sh);
         }
     }
@@ -982,7 +991,7 @@ static void pk_ioctl(int fd, unsigned long req, void *arg, int pre, int ret)
         if (g_pk.last_log > 0 && g_pk.unpacked)
             slog("HEVC FULL COLOUR: %llu frames, %llu rebuilt (%s, %llu asynchronously), %s avg %.2f ms max %.2f ms, %llu errors",
                  (unsigned long long)g_pk.frames, (unsigned long long)g_pk.unpacked,
-                 lay.mode == 4 ? "4:4:4 insets" : lay.mode >= 2 ? "4:4:4" : lay.mode == 1 ? "4:2:2" : "4:2:0",
+                 lay.mode == 6 ? "4:2:0" : lay.mode >= 4 ? "4:4:4 insets" : lay.mode >= 2 ? "4:4:4" : lay.mode == 1 ? "4:2:2" : "4:2:0",
                  (unsigned long long)g_pk.async_n, g_pk.async ? "time vrlink waits for us (submit only)" : "unpack",
                  g_pk.ms_sum / (double)g_pk.unpacked, g_pk.ms_max, (unsigned long long)g_pk.errors);
         g_pk.last_log = now;
