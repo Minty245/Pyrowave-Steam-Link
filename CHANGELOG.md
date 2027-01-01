@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.2.4
+
+Fixes a black picture with RuBi's full colour; nothing changes for Pyrowave streams.
+
+- Frame (layer v7.40): switching RuBi's Colour to Off and back at the same video size left the old picture buffers in the
+  layer's table. From the third time on in one stream the table was full, most of the new buffers were dropped again, and the
+  headset showed black until the size or colour mode changed. Old buffers now go as soon as Steam Link makes new ones, which
+  also frees their memory while full colour is off. The fault was there for HEVC and AV1.
+
 ## 1.2.3
 
 A tidier app, and AV1 support on the headset for RuBi 1.1.

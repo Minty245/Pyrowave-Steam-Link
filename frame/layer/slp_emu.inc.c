@@ -673,7 +673,7 @@ static int fc_wait_target_locked(uint64_t ino, int *ci_out, int *known_out, doub
 // packed stream is on; vrcompositor gets those images through the same handover socket as Pyrowave's full colour.
 // When vrlink dequeues a decoded surface, the full-colour picture is rebuilt into its RGBA image before vrlink sees it.
 typedef struct { int mode, w, h, hp, e; } pk_layout_l;
-typedef struct { uint64_t ino; int fd; int target; uint32_t w, h, vkfmt; uint64_t mod, off[2], pitch[2], size; int out; } pk_surf;
+typedef struct { uint64_t ino; int fd; int target; uint32_t w, h, vkfmt; uint64_t mod, off[2], pitch[2], size; int out; int old; uint64_t seq; } pk_surf;   // old: see pk_note_export
 static struct {
     int fd;                  // watched hardware decoder fd (-1 = none)
     void *u;                 // unpacker
@@ -928,7 +928,12 @@ static void pk_ioctl(int fd, unsigned long req, void *arg, int pre, int ret)
     }
     if (req == VIDIOC_REQBUFS && ret == 0) {
         struct v4l2_requestbuffers *r = arg;
-        if (r->type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE) memset(g_pk.cap_ino, 0, sizeof(g_pk.cap_ino));
+        if (r->type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE) {
+            memset(g_pk.cap_ino, 0, sizeof(g_pk.cap_ino));
+            pthread_mutex_lock(&g_pk_mu);
+            for (int i = 0; i < FC_PRE; ++i) g_pk.surf[i].old = 1;      // vrlink is about to make new surfaces
+            pthread_mutex_unlock(&g_pk_mu);
+        }
         return;
     }
     if (req != VIDIOC_DQBUF || ret != 0) return;
@@ -994,21 +999,31 @@ static void pk_ioctl(int fd, unsigned long req, void *arg, int pre, int ret)
 static void pk_note_export(int fd, uint32_t w, uint32_t h, VkFormat fmt, uint64_t mod, const uint64_t off[2],
                            const uint64_t pitch[2], uint64_t size)
 {
-    if (!pk_active() || g_pk.cur.mode < 0) return;
+    if (!pk_active()) return;
     uint64_t ino = fd_inode(fd);
     if (!ino) return;
     pthread_mutex_lock(&g_pk_mu);
-    // surfaces of another size belong to an earlier stream size: let them go
+    // Surfaces of another size, or from before vrlink last set its decoder up, belong to an earlier stream setup: let them
+    // go, also for a plain stream. Up to v7.38 only the size counted: each time full colour came back at the same size 16
+    // more stayed, and from the third time on the table was full, new surfaces pushed each other out of slot 0, and
+    // vrcompositor showed images nobody filled any more (black).
     for (int i = 0; i < FC_PRE; ++i)
-        if (g_pk.surf[i].ino && (g_pk.surf[i].w != w || g_pk.surf[i].h != h)) pk_drop_locked(i);
+        if (g_pk.surf[i].ino && g_pk.surf[i].ino != ino && (g_pk.surf[i].old || g_pk.surf[i].w != w || g_pk.surf[i].h != h)) pk_drop_locked(i);
+    if (g_pk.cur.mode < 0) { pthread_mutex_unlock(&g_pk_mu); return; }
     int k = -1;
     for (int i = 0; i < FC_PRE; ++i) if (g_pk.surf[i].ino == ino) k = i;
-    if (k < 0) {
+    if (k >= 0) g_pk.surf[k].old = 0;
+    else {
         for (int i = 0; i < FC_PRE && k < 0; ++i) if (!g_pk.surf[i].ino) k = i;
-        if (k < 0) k = 0, pk_drop_locked(0);
+        if (k < 0) {        // full: the oldest goes
+            k = 0;
+            for (int i = 1; i < FC_PRE; ++i) if (g_pk.surf[i].seq < g_pk.surf[k].seq) k = i;
+            pk_drop_locked(k);
+        }
+        static uint64_t seq;
         int d = dup(fd);
         if (d >= 0) {
-            pk_surf s = {ino, d, -2, w, h, (uint32_t)fmt, mod, {off[0], off[1]}, {pitch[0], pitch[1]}, size, 0};
+            pk_surf s = {ino, d, -2, w, h, (uint32_t)fmt, mod, {off[0], off[1]}, {pitch[0], pitch[1]}, size, 0, 0, ++seq};
             g_pk.surf[k] = s;
             g_pk.pending = 1;
             pthread_cond_broadcast(&g_pk_cv);
