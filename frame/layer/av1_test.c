@@ -90,6 +90,31 @@ static int colour(void)      // one packed stream, first frame already queued
     fc_req q = {FC_MAGIC, FC_GET, fd_inode(cf)}; int s = pk_serve(&q, &rep, &give); q.op = FC_ACK; pk_serve(&q, &rep, &give); memset(&got, 0, sizeof(got)); n_unpack = 0; show(2, cf); close(cf);
     return s == 1 && n_unpack == 1 && got.mode == 4 && got.width == 768 && got.height == 3072 && got.packed_height == 4608 && got.strip == 1536;
 }
+// Colour off and back on, again and again, as vrlink does it: new surfaces each time, 16 of them, shown in turn. The
+// unpacker stand-in hands out real indices here, so that a picture is only counted if it goes to the surface's own image.
+static int ti_used[256], ti_live, ti_wrong, ti_want;
+static int ti_import(void *u, int fd, uint32_t w, uint32_t h, uint32_t f, uint64_t m, const uint64_t *o, const uint64_t *p, uint64_t s, char *e, size_t n) { (void)u; (void)fd; (void)w; (void)h; (void)f; (void)m; (void)o; (void)p; (void)s; (void)e; (void)n; for (int i = 0; i < 256; ++i) if (!__atomic_exchange_n(&ti_used[i], 1, __ATOMIC_SEQ_CST)) { __atomic_add_fetch(&ti_live, 1, __ATOMIC_SEQ_CST); return i; } return -1; }
+static void ti_release(void *u, int t) { (void)u; ti_used[t] = 0; __atomic_add_fetch(&ti_live, -1, __ATOMIC_SEQ_CST); }
+static int ti_unpack(void *u, int t, const slpd_pk_layout_l *l, double *ms, char *e, size_t n) { (void)u; (void)l; (void)e; (void)n; *ms = 1; n_unpack++; ti_wrong += !ti_used[t] || (ti_want >= 0 && t != ti_want); return 0; }
+static int ti_exported; static int ti_export(void *u, int t, slpd_rgba_l *o, char *e, size_t n) { (void)u; (void)e; (void)n; ti_exported = t; o->fd = -1; return 0; }
+static int toggles(int rounds)
+{
+    int cf[16], tgt[16], good = 1; uint64_t off[2] = {0, 0}, pit[2] = {1024, 1024};
+    for (int k = 0; k < rounds; ++k) for (int on = 0; on < 2; ++on) {
+        int hp = !on ? 3072 : k % 5 == 4 ? 4096 : 4608;      // now and then 4:2:2
+        struct v4l2_requestbuffers r; memset(&r, 0, sizeof(r)); r.type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
+        if (on) packed(k % NB, k % 5 == 4 ? 1 : 4, 768, 3072, hp); else { frame(k % NB, 1); queue(k % NB); }
+        pk_ioctl(F, VIDIOC_REQBUFS, &r, 0, 0); r.count = 16; pk_ioctl(F, VIDIOC_REQBUFS, &r, 0, 0);
+        for (int i = 0; i < 16; ++i) { cf[i] = memfd_create("surface", MFD_CLOEXEC); pk_note_export(cf[i], 768, (uint32_t)hp, VK_FORMAT_G10X6_B10X6R10X6_2PLANE_420_UNORM_3PACK16, 0, off, pit, 1000);
+            fc_rep rep; int give = -1; memset(&rep, 0, sizeof(rep)); fc_req q = {FC_MAGIC, FC_GET, fd_inode(cf[i])}; tgt[i] = -1;
+            if (pk_serve(&q, &rep, &give) && rep.status == FC_OK) { tgt[i] = ti_exported; q.op = FC_ACK; pk_serve(&q, &rep, &give); } }
+        n_unpack = 0; ti_wrong = 0;
+        for (int i = 0; i < 16; ++i) { ti_want = tgt[i]; show(i, cf[i]); }
+        if (n_unpack != (on ? 16 : 0) || ti_wrong || ti_live > 32) { if (good) printf("       round %d, colour %s: %d of 16 pictures rebuilt, %d into a wrong image, %d images kept\n", k + 1, on ? "on" : "off", n_unpack, ti_wrong, ti_live); good = 0; }
+        for (int i = 0; i < 16; ++i) close(cf[i]);
+    }
+    return good;
+}
 int main(void)
 {
     setenv("HOME", "/nonexistent", 1);
@@ -121,5 +146,8 @@ int main(void)
     teardown(); setup(1); packed(0, 4, 768, 3072, 4608); s = of(F); CHECK(s->q == 1 && s->qok == 1 && g_pk.cur.mode == 4 && colour(), "again after vrlink sets the decoder up again"); teardown(); hook_close(F); CHECK(g_pk.fd == -1, "closed");
     printf("9. the same, decoder opened before the layer was loaded\n"); F = stub_open("/dev/video22", O_RDWR | O_NONBLOCK); setup(0); track(F, "/dev/video22"); emu_adopt_existing(F); packed(5, 4, 768, 3072, 4608); s = of(F);
     CHECK(s->qok == 1 && last_bytes == 299968 && g_own_fd == -1 && g_pk.cur.mode == 4 && colour(), "switched and rebuilt"); int ok = 1; for (int k = 0; k < 64; ++k) { g_pk.cur.mode = -1; packed(k % NB, 4, 768, 3072, 4608); ok &= g_pk.cur.mode == 4 && last_bytes == 299968; } CHECK(ok && s->qok == 65, "marker seen in every buffer"); teardown(); hook_close(F);
+    printf("10. colour off and on 20 times in one stream\n"); for (int i = 0; i < FC_PRE; ++i) if (g_pk.surf[i].ino) { pthread_mutex_lock(&g_pk_mu); pk_drop_locked(i); pthread_mutex_unlock(&g_pk_mu); }
+    p_pk_import = ti_import; p_pk_release = ti_release; p_pk_unpack = ti_unpack; p_pk_rgba_export = ti_export; F = hook_open("/dev/video22", O_RDWR | O_NONBLOCK); setup(1); CHECK(toggles(20), "every picture rebuilt into its own image, every time");
+    teardown(); hook_close(F); CHECK(ti_live == 0, "no images left when the decoder closes (%d)", ti_live);
     unlink("/tmp/slp_decode"); printf("RESULT: %s\n", fails ? "FAIL" : "PASS"); return fails;
 }

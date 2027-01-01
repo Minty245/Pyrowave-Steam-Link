@@ -2,8 +2,17 @@
 
 ## Unreleased
 
-- Frame (layer v7.39): a second layout for full colour HEVC, side by side: the gaze insets' colour in a column to the right of
+- Frame (layer v7.41): a second layout for full colour HEVC, side by side: the gaze insets' colour in a column to the right of
   the picture instead of below it. For RuBi on Linux, where AMD's encoder stops at 4352 rows. Windows streams are unchanged.
+
+## 1.2.4
+
+Fixes a black picture with RuBi's full colour; nothing changes for Pyrowave streams.
+
+- Frame (layer v7.40): switching RuBi's Colour to Off and back at the same video size left the old picture buffers in the
+  layer's table. From the third time on in one stream the table was full, most of the new buffers were dropped again, and the
+  headset showed black until the size or colour mode changed. Old buffers now go as soon as Steam Link makes new ones, which
+  also frees their memory while full colour is off. The fault was there for HEVC and AV1.
 
 ## 1.2.3
 
